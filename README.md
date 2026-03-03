@@ -43,6 +43,65 @@ python scripts/run_handeye_calib.py
 python scripts/verify_handeye.py --camera hikvision_normal --mode full
 ```
 
+## 内参标定流程
+
+内参标定分三步，依次执行：
+
+### 第 1 步：C++ 标定工具采集并计算内参
+
+使用 `intrinsic_calib/` 目录下的 C++ 工具对棋盘格图片进行标定。
+标定结果写入 `intrinsic_calib/intrinsic.txt`（Tab 分隔，可存多组参数）。
+
+### 第 2 步：`import_intrinsics.py` — 将结果写入 cameras.yaml
+
+```bash
+# 预览（不写入文件）
+python scripts/import_intrinsics.py \
+    --camera hikvision_normal \
+    --from-file intrinsic_calib/intrinsic.txt \
+    --index 0 --dry-run
+
+# 写入，同时修正分辨率
+python scripts/import_intrinsics.py \
+    --camera hikvision_normal \
+    --from-file intrinsic_calib/intrinsic.txt \
+    --index 0 --width 2448 --height 2048
+
+# 黑白相机（intrinsic.txt 第二组，index=1）
+python scripts/import_intrinsics.py \
+    --camera hikvision_mono \
+    --from-file intrinsic_calib/intrinsic.txt \
+    --index 1 --dry-run
+```
+
+> **注意**：写入时 `yaml.dump` 会丢失 YAML 注释，写完后用 `git diff config/cameras.yaml` 确认变更符合预期。
+
+主要参数：
+
+| 参数 | 说明 |
+|------|------|
+| `--camera` | `cameras.yaml` 中的相机名称（必填）|
+| `--from-file` | `intrinsic.txt` 路径（必填）|
+| `--index` | 文件中第几组参数，从 0 开始（默认 0）|
+| `--width / --height` | 同步更新传感器分辨率（可选）|
+| `--dry-run` | 只打印对比，不写文件 |
+
+### 第 3 步：`verify_intrinsic.py` — 验证重投影误差
+
+读取 `cameras.yaml` 中已更新的内参，用棋盘格图片计算重投影误差，确认标定质量。
+
+```bash
+# 离线验证：遍历图片文件夹，自动统计
+python scripts/verify_intrinsic.py \
+    --camera hikvision_normal \
+    --image-dir intrinsic_calib/data800/
+
+# 实时验证：打开相机预览，s=采集样本，q=退出后输出统计
+python scripts/verify_intrinsic.py --camera hikvision_normal
+```
+
+重投影误差参考标准：`< 0.5 px` 为优秀，`< 1.0 px` 为可用。
+
 ## 项目结构
 
 ```
@@ -99,7 +158,7 @@ intrinsic_calib/     # 内参标定 C++ 工具链
 | `Handeyecalib/chessboard_est_*.py` 等 4 个 | `scripts/collect_handeye_data.py --camera <name>` |
 | `Handeyecalib/hand_eye_calib.py` | `scripts/run_handeye_calib.py` |
 | `verification_*.py` 等 6 个 | `scripts/verify_handeye.py --mode <full\|rotation-only\|translation-only>` |
-| `intrinsic_calib/verifyintrin.py` | `scripts/verify_intrinsic.py` |
+| `intrinsic_calib/verifyintrin.py` | `scripts/verify_intrinsic.py`（验证）+ `scripts/import_intrinsics.py`（导入）|
 
 旧脚本归档在原位置，文件名以 `_deprecated_` 开头，可通过 `v0.1-legacy` 标签恢复完整原始版本。
 
