@@ -127,6 +127,10 @@ def main():
         for mid, fname in marker_cfg.pose_files.items()
     }
     robot_writer = PoseFileWriter(os.path.join(out_dir, 'robot_tcp.txt'))
+    tcp_writers = {
+        mid: PoseFileWriter(os.path.join(out_dir, f'robot_tcp_id{mid}.txt'))
+        for mid in marker_cfg.valid_ids
+    }
     image_saver = ImageSaver(os.path.join(out_dir, 'images'))
     saved_counts = {mid: 0 for mid in marker_cfg.valid_ids}
     first_save = True
@@ -160,6 +164,11 @@ def main():
             pose_writers[mid].open()
             pose_writers[mid].write([t[0], t[1], t[2], e[0], e[1], e[2]])
             pose_writers[mid].close()
+            if robot_pose is not None and mid in tcp_writers:
+                tcp_writers[mid]._append = (mode_w == 'a')
+                tcp_writers[mid].open()
+                tcp_writers[mid].write(robot_pose)
+                tcp_writers[mid].close()
             saved_counts[mid] += 1
             saved_ids.append(mid)
             size_cm = data.get('marker_length', 0.10) * 100
@@ -178,6 +187,8 @@ def main():
         for pw in pose_writers.values():
             pw.clear()
         robot_writer.clear()
+        for tw in tcp_writers.values():
+            tw.clear()
         image_saver.clear()
         saved_counts = {mid: 0 for mid in marker_cfg.valid_ids}
         first_save = True
