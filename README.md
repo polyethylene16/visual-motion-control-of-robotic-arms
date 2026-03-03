@@ -151,9 +151,48 @@ python scripts/run_handeye_calib.py \
 
 结果保存为 `Handeyecalib/hand_eye_result.txt`（4×4 齐次变换矩阵）。
 
-### 第 3 步：`estimate_target_pose.py` — 在线目标位姿估计与验证
+## 位姿估计流程
 
-手眼标定完成后，用此脚本实时估算目标位置（如充电口正前方）的机械臂 TCP，并通过多次采样验证一致性。
+手眼标定完成后，用 `collect_aruco_poses.py` 实时检测 ArUco Marker，估计其相对相机的位姿。
+支持多 Marker 同时检测、卡尔曼滤波平滑、多方法 PnP 最优选择。
+
+```bash
+# 海康相机 + 机械臂（同步保存 ArUco 位姿 + 机械臂 TCP）
+python scripts/collect_aruco_poses.py --camera hikvision_normal
+
+# 不连接机械臂（仅保存 ArUco 位姿）
+python scripts/collect_aruco_poses.py --camera hikvision_normal --no-robot
+
+# Mech-Eye 离线图片文件夹
+python scripts/collect_aruco_poses.py --camera mecheye --image-folder ./mech_images
+```
+
+| 按键 | 操作 |
+|------|------|
+| `s` | 保存当前帧所有检测到的 ArUco 位姿 + 机械臂 TCP |
+| `c` | 清空所有已保存的位姿文件和图片 |
+| `r` | 重新连接机械臂 |
+| `p` | 打印当前帧位姿到终端 |
+| `q` / `ESC` | 退出 |
+
+采集结果（保存到 `--output-dir`，默认当前目录）：
+- `aruco_pose_id{N}.txt` — 每个 Marker ID 对应一个文件，每行一组位姿（米，XYZ内旋）
+- `robot_tcp.txt` — 与 ArUco 位姿逐行对应的机械臂 TCP
+- `images/` — 每次保存时对应的原始图片
+
+主要参数：
+
+| 参数 | 说明 |
+|------|------|
+| `--no-kalman` | 关闭角点卡尔曼滤波（用于对比滤波效果）|
+| `--output-dir` | 输出目录（默认 `.`）|
+| `--image-folder` | Mech-Eye 离线模式：指定图片文件夹路径 |
+
+## 精度验证
+
+### 在线验证：`estimate_target_pose.py`
+
+实时估算目标位置（如充电口正前方）的机械臂 TCP，通过在不同机械臂位置多次采样检验整条链路的一致性。
 
 ```bash
 python scripts/estimate_target_pose.py --camera hikvision_normal
