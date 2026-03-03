@@ -60,8 +60,9 @@ robovision/          # 核心库
 config/              # YAML 配置（相机内参、标记尺寸、检测参数）
 scripts/             # 入口脚本（替代原有各独立脚本）
 
+_deprecated_*.py     # 归档的旧脚本（已被 scripts/ 替代）
 HK_cam/              # 海康 MVS SDK 参考代码（保留）
-Handeyecalib/        # 手眼标定遗留代码（迁移期参考）
+Handeyecalib/        # 手眼标定数据目录（_deprecated_*.py 已归档）
 mecheye_python_samples/  # Mech-Eye 厂商 Python 示例
 jaka-python-sdk/     # JAKA 机械臂 Python SDK
 intrinsic_calib/     # 内参标定 C++ 工具链
@@ -87,8 +88,20 @@ intrinsic_calib/     # 内参标定 C++ 工具链
 
 ## 版本说明
 
-- `v0.1-legacy`：原始脚本集合，功能完整，作为重构基准线
-- `v0.2+`：重构版本，模块化库结构（开发中）
+- `v0.1-legacy`：原始脚本集合，功能完整，作为重构基准线（标签：`v0.1-legacy`）
+- `v0.2`：重构完成，模块化库结构，旧脚本已归档为 `_deprecated_` 前缀
+
+### 重构概览（v0.1 → v0.2）
+
+| 旧脚本 | 新入口 |
+|--------|--------|
+| `aruco_pose_from_hkws_cam_multi_aruco.py` 等 7 个 | `scripts/collect_aruco_poses.py --camera <name>` |
+| `Handeyecalib/chessboard_est_*.py` 等 4 个 | `scripts/collect_handeye_data.py --camera <name>` |
+| `Handeyecalib/hand_eye_calib.py` | `scripts/run_handeye_calib.py` |
+| `verification_*.py` 等 6 个 | `scripts/verify_handeye.py --mode <full\|rotation-only\|translation-only>` |
+| `intrinsic_calib/verifyintrin.py` | `scripts/verify_intrinsic.py` |
+
+旧脚本归档在原位置，文件名以 `_deprecated_` 开头，可通过 `v0.1-legacy` 标签恢复完整原始版本。
 
 ## 配置
 
