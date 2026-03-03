@@ -200,35 +200,43 @@ def save_hand_eye_result(path: str, result: HandEyeResult) -> None:
 
 
 def print_results(result: HandEyeResult, target_positions: Optional[np.ndarray] = None) -> None:
-    """打印手眼标定结果。"""
-    print("=" * 60)
-    print("           手眼标定结果 (cam2gripper)")
-    print("=" * 60)
+    """输出手眼标定结果到日志。"""
     t = result.translation_mm
-    print(f"\n【平移向量】")
-    print(f"  X: {t[0]:>10.2f} mm")
-    print(f"  Y: {t[1]:>10.2f} mm")
-    print(f"  Z: {t[2]:>10.2f} mm")
-    print(f"  总距离: {np.linalg.norm(t):>7.2f} mm")
-
     euler = result.euler_xyz_deg
-    print(f"\n【欧拉角 (XYZ内旋)】")
-    print(f"  Rx: {euler[0]:>10.2f} 度")
-    print(f"  Ry: {euler[1]:>10.2f} 度")
-    print(f"  Rz: {euler[2]:>10.2f} 度")
-
-    print(f"\n【旋转矩阵】")
-    for row in result.R_cam2gripper:
-        print(f"  [{row[0]:>10.6f}, {row[1]:>10.6f}, {row[2]:>10.6f}]")
-
-    print(f"\n{'=' * 60}")
-    print(f"           误差分析")
-    print(f"{'=' * 60}")
-    print(f"\n【标定板在基座下的平均位置】")
     p = result.mean_pos
     s = result.std_pos
-    print(f"  平均位置: [{p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f}] mm")
-    print(f"  位置标准差: [{s[0]:.2f}, {s[1]:.2f}, {s[2]:.2f}] mm")
-    print(f"\n  平均误差: {result.avg_error:.2f} mm")
-    print(f"  标定质量: {result.quality_label()}")
-    print("=" * 60)
+    lines = [
+        "=" * 60,
+        "           手眼标定结果 (cam2gripper)",
+        "=" * 60,
+        "",
+        "【平移向量】",
+        f"  X: {t[0]:>10.2f} mm",
+        f"  Y: {t[1]:>10.2f} mm",
+        f"  Z: {t[2]:>10.2f} mm",
+        f"  总距离: {np.linalg.norm(t):>7.2f} mm",
+        "",
+        "【欧拉角 (XYZ内旋)】",
+        f"  Rx: {euler[0]:>10.2f} 度",
+        f"  Ry: {euler[1]:>10.2f} 度",
+        f"  Rz: {euler[2]:>10.2f} 度",
+        "",
+        "【旋转矩阵】",
+    ]
+    for row in result.R_cam2gripper:
+        lines.append(f"  [{row[0]:>10.6f}, {row[1]:>10.6f}, {row[2]:>10.6f}]")
+    lines += [
+        "",
+        "=" * 60,
+        "           误差分析",
+        "=" * 60,
+        "",
+        "【标定板在基座下的平均位置】",
+        f"  平均位置: [{p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f}] mm",
+        f"  位置标准差: [{s[0]:.2f}, {s[1]:.2f}, {s[2]:.2f}] mm",
+        "",
+        f"  平均误差: {result.avg_error:.2f} mm",
+        f"  标定质量: {result.quality_label()}",
+        "=" * 60,
+    ]
+    logger.info("\n%s", "\n".join(lines))
