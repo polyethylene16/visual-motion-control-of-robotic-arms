@@ -39,8 +39,8 @@ python scripts/collect_handeye_data.py --camera hikvision_normal
 # 手眼标定
 python scripts/run_handeye_calib.py
 
-# 精度验证
-python scripts/verify_handeye.py --camera hikvision_normal --mode full
+# 在线估计目标位姿并验证（充电口场景）
+python scripts/estimate_target_pose.py --camera hikvision_normal
 ```
 
 ## 内参标定流程
@@ -151,26 +151,28 @@ python scripts/run_handeye_calib.py \
 
 结果保存为 `Handeyecalib/hand_eye_result.txt`（4×4 齐次变换矩阵）。
 
-### 第 3 步：`verify_handeye.py` — 在线精度验证
+### 第 3 步：`estimate_target_pose.py` — 在线目标位姿估计与验证
 
-加载标定结果，用 ArUco Marker 实时验证。三种模式：
+手眼标定完成后，用此脚本实时估算目标位置（如充电口正前方）的机械臂 TCP，并通过多次采样验证一致性。
 
 ```bash
-# 完整验证：用标定结果预测机械臂 TCP，对比实际 TCP，输出平移误差 (mm)
-python scripts/verify_handeye.py --camera hikvision_normal --mode full
+python scripts/estimate_target_pose.py --camera hikvision_normal
 
-# 旋转验证：观察固定位置时标记欧拉角是否稳定
-python scripts/verify_handeye.py --camera hikvision_normal --mode rotation-only
-
-# 平移验证：观察固定位置时标记平移是否稳定
-python scripts/verify_handeye.py --camera hikvision_normal --mode translation-only
+# 加载已有参考位姿（跳过步骤 1）
+python scripts/estimate_target_pose.py \
+    --camera hikvision_normal \
+    --aruco-ref aruco_pose_ref.txt
 ```
 
 | 按键 | 操作 |
 |------|------|
-| `空格` | 设置参考帧（机械臂移到初始位置后按）|
-| `s` | 采集验证帧，输出当次误差 |
+| `r` | 将机械臂移到参考位置（充电口前方），按 r 保存当前 ArUco 位姿为参考 |
+| `s` | 采集当前估算的目标 TCP（移到不同位置多次采集，统计一致性）|
 | `q` / `ESC` | 退出并打印汇总统计 |
+
+屏幕实时显示：当前 ArUco 位姿、估算目标 TCP、多次采样的位置一致性（标准差，单位 mm）。
+
+> **注意**：一致性标准差反映的是**手眼标定精度**与**相机 ArUco 估计精度**的联合误差，不能单独归因。若标准差偏大，需分别用 `verify_intrinsic.py` 和手眼标定误差分析排查。
 
 ## 项目结构
 
@@ -227,7 +229,7 @@ intrinsic_calib/     # 内参标定 C++ 工具链
 | `aruco_pose_from_hkws_cam_multi_aruco.py` 等 7 个 | `scripts/collect_aruco_poses.py --camera <name>` |
 | `Handeyecalib/chessboard_est_*.py` 等 4 个 | `scripts/collect_handeye_data.py --camera <name>` |
 | `Handeyecalib/hand_eye_calib.py` | `scripts/run_handeye_calib.py` |
-| `verification_*.py` 等 6 个 | `scripts/verify_handeye.py --mode <full\|rotation-only\|translation-only>` |
+| `verification_*.py` 等 6 个 | `scripts/estimate_target_pose.py` |
 | `intrinsic_calib/verifyintrin.py` | `scripts/verify_intrinsic.py`（验证）+ `scripts/import_intrinsics.py`（导入）|
 
 旧脚本归档在原位置，文件名以 `_deprecated_` 开头，可通过 `v0.1-legacy` 标签恢复完整原始版本。
