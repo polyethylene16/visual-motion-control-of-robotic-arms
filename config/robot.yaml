@@ -1,0 +1,16 @@
+# JAKA 机械臂配置 | JAKA Robot Configuration
+
+jaka:
+  # 机械臂默认 IP 地址
+  ip: "192.168.1.106"
+
+  # JAKA Python SDK 路径
+  sdk_path: "/home/nvidia/data/hd/HD/jaka-python-sdk"
+
+  # 连接超时（秒）
+  timeout: 10
+
+  # 位姿格式说明：
+  # - TCP 位姿: [x(mm), y(mm), z(mm), rx(rad), ry(rad), rz(rad)] (JAKA原始格式)
+  # - 输出格式: [x(m), y(m), z(m), rx(°), ry(°), rz(°)] (转换后，XYZ内旋)
+  pose_convention: XYZ  # 欧拉角约定

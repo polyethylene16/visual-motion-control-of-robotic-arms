@@ -1,0 +1,142 @@
+"""
+JAKA 机械臂接口 | JAKA Robot Interface
+
+封装 jkrc SDK，提供：
+- 连接 / 断开管理（支持 with 语句）
+- 获取 TCP 位姿（单位转换：mm -> m，rad -> deg）
+- 欧拉角约定：XYZ 内旋（与 JAKA 控制器一致）
+"""
+
+import logging
+import os
+import sys
+from typing import Optional
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+
+def _ensure_sdk_path(sdk_path: str) -> None:
+    """确保 JAKA SDK 路径在 sys.path 和 LD_LIBRARY_PATH 中。"""
+    ld_path = os.environ.get('LD_LIBRARY_PATH', '')
+    if sdk_path not in ld_path:
+        os.environ['LD_LIBRARY_PATH'] = sdk_path + ':' + ld_path
+        # 重启进程以使 LD_LIBRARY_PATH 生效（SDK 要求）
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+    if sdk_path not in sys.path:
+        sys.path.insert(0, sdk_path)
+
+
+class JAKARobot:
+    """
+    JAKA 协作机器人接口。
+
+    用法::
+
+        robot = JAKARobot(ip='192.168.1.106', sdk_path='/path/to/jaka-python-sdk')
+        robot.connect()
+        pose = robot.get_tcp_pose()
+        robot.disconnect()
+
+        # 或者用 with 语句
+        with JAKARobot(ip='192.168.1.106', sdk_path='...') as robot:
+            pose = robot.get_tcp_pose()
+    """
+
+    def __init__(self, ip: str, sdk_path: str):
+        self._ip = ip
+        self._sdk_path = sdk_path
+        self._robot = None
+        self._connected = False
+
+    def connect(self) -> bool:
+        """连接机械臂，返回是否成功。"""
+        try:
+            _ensure_sdk_path(self._sdk_path)
+            import jkrc  # 延迟导入，避免 SDK 路径未设置时报错
+            self._robot = jkrc.RC(self._ip)
+            ret = self._robot.login()
+            if ret[0] == 0:
+                self._connected = True
+                logger.info("机械臂连接成功: %s", self._ip)
+                return True
+            else:
+                self._connected = False
+                logger.warning("机械臂登录失败，错误码: %s", ret)
+                return False
+        except Exception as e:
+            self._connected = False
+            logger.error("机械臂连接异常: %s", e)
+            return False
+
+    def disconnect(self) -> None:
+        """断开机械臂连接。"""
+        if self._robot is not None:
+            try:
+                self._robot.logout()
+                logger.info("机械臂已断开连接")
+            except Exception:
+                pass
+        self._connected = False
+
+    @property
+    def is_connected(self) -> bool:
+        return self._connected
+
+    def get_tcp_pose(self) -> Optional[tuple]:
+        """
+        获取当前 TCP 位姿。
+
+        Returns:
+            (x_m, y_m, z_m, rx_deg, ry_deg, rz_deg) 或 None（失败时）
+            单位：米、度，XYZ 内旋欧拉角
+        """
+        if not self._connected or self._robot is None:
+            return None
+        try:
+            ret = self._robot.get_tcp_position()
+            if ret[0] == 0:
+                tcp = ret[1]
+                x = tcp[0] / 1000.0
+                y = tcp[1] / 1000.0
+                z = tcp[2] / 1000.0
+                rx = np.degrees(tcp[3])
+                ry = np.degrees(tcp[4])
+                rz = np.degrees(tcp[5])
+                return (x, y, z, rx, ry, rz)
+            else:
+                logger.warning("获取 TCP 位姿失败，错误码: %s", ret)
+                return None
+        except Exception as e:
+            logger.debug("获取 TCP 位姿异常: %s", e)
+            return None
+
+    def get_tcp_pose_raw_mm(self) -> Optional[list]:
+        """
+        获取原始 TCP 位姿（JAKA 格式，不做单位转换）。
+
+        Returns:
+            [x_mm, y_mm, z_mm, rx_rad, ry_rad, rz_rad] 或 None
+        """
+        if not self._connected or self._robot is None:
+            return None
+        try:
+            ret = self._robot.get_tcp_position()
+            if ret[0] == 0:
+                return list(ret[1])
+            return None
+        except Exception as e:
+            logger.debug("获取原始 TCP 位姿异常: %s", e)
+            return None
+
+    def __enter__(self) -> 'JAKARobot':
+        self.connect()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.disconnect()
+
+    def __repr__(self) -> str:
+        status = "connected" if self._connected else "disconnected"
+        return f"JAKARobot(ip={self._ip!r}, status={status})"

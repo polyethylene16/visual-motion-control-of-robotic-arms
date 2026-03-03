@@ -1,0 +1,81 @@
+# 相机配置文件 | Camera Configuration
+# 集中管理所有相机内参与连接参数，替代原先 20+ 个脚本中的硬编码
+
+cameras:
+
+  # 海康威视工业相机 - 普通焦距
+  # 来源: aruco_pose_from_hkws_cam_multi_aruco.py, chessboard_est_hkws_cam_0225.py
+  # 标定日期: 2025-02-25
+  hikvision_normal:
+    type: hikvision
+    intrinsics:
+      camera_matrix:
+        - [3503.78, 0.0, 1203.13]
+        - [0.0, 3503.50, 1061.96]
+        - [0.0, 0.0, 1.0]
+      dist_coeffs: [-0.044741, 0.248489, 0.000704809, -0.00125216, 0.0953588]
+      width: 2407
+      height: 2160
+
+  # 海康威视工业相机 - 高倍焦距（不同镜头，独立标定）
+  # 来源: intrinsic_calib/intrinsic.txt (第二组)
+  hikvision_highzoom:
+    type: hikvision
+    intrinsics:
+      camera_matrix:
+        - [5031.01, 0.0, 1527.09]
+        - [0.0, 5034.24, 1068.69]
+        - [0.0, 0.0, 1.0]
+      dist_coeffs: [0.0186325, -1.30301, 0.00317111, -0.0028216, 11.5479]
+      width: 3072
+      height: 2048
+
+  # 4K USB 相机
+  # 来源: chessboard_est_usb_cam_0206.py
+  usb_4k:
+    type: usb
+    connection:
+      device_id: 8
+      width: 3840
+      height: 2160
+      fps: 30
+    intrinsics:
+      camera_matrix:
+        - [1431.57, 0.0, 1895.05]
+        - [0.0, 1431.44, 1240.63]
+        - [0.0, 0.0, 1.0]
+      dist_coeffs: [0.0317516, -0.0439382, 0.000175037, 0.000304814, 0.00985101]
+      width: 3840
+      height: 2160
+
+  # RTSP 网络相机（IP摄像头）
+  # 来源: aruco_pose_from_web_cam_multi_aruco.py
+  rtsp_webcam:
+    type: rtsp
+    connection:
+      url: "rtsp://admin:@192.168.1.10:554/stream1"
+      buffer_size: 1
+    intrinsics:
+      camera_matrix:
+        - [1431.57, 0.0, 1895.05]
+        - [0.0, 1431.44, 1240.63]
+        - [0.0, 0.0, 1.0]
+      dist_coeffs: [0.0317516, -0.0439382, 0.000175037, 0.000304814, 0.00985101]
+      width: 3840
+      height: 2160
+
+  # Mech-Eye 3D 相机
+  # 来源: aruco_pose_from_mech_image_folder_multi_aruco.py
+  mecheye:
+    type: mecheye
+    connection:
+      ip: "192.168.1.20"
+    intrinsics:
+      # Mech-Eye 内参从相机本身读取，此处为占位
+      camera_matrix:
+        - [2000.0, 0.0, 1000.0]
+        - [0.0, 2000.0, 750.0]
+        - [0.0, 0.0, 1.0]
+      dist_coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]
+      width: 2000
+      height: 1500
