@@ -1,0 +1,107 @@
+# robovision
+
+机器人手眼标定与视觉位姿估计系统 | Robot Hand-Eye Calibration & Vision Pose Estimation
+
+## 功能概述
+
+- **内参标定**：基于棋盘格的相机内参标定与验证
+- **手眼标定**：Eye-in-Hand 配置，TSAI 方法，支持精度评估
+- **位姿估计**：ArUco 多标记检测，卡尔曼滤波平滑，多方法 PnP 最优选择
+- **精度验证**：坐标链一致性检验，平移/旋转分量独立验证
+
+## 支持相机
+
+| 相机 | 类型 | 接口 |
+|------|------|------|
+| 海康威视工业相机 | GigE / MVS SDK | `robovision.cameras.hikvision` |
+| 4K USB 相机 | V4L2 | `robovision.cameras.usb` |
+| IP 网络相机 | RTSP | `robovision.cameras.rtsp` |
+| Mech-Eye 3D 相机 | mecheye SDK | `robovision.cameras.mecheye` |
+
+## 硬件环境
+
+- 平台：NVIDIA Jetson (ARM64 / Tegra)
+- 机械臂：JAKA 协作机器人
+- 操作系统：Linux (Ubuntu)
+
+## 快速开始
+
+```bash
+# 采集 ArUco 位姿数据（海康相机 + 机械臂）
+python scripts/collect_aruco_poses.py --camera hikvision_normal --robot
+
+# 采集 ArUco 位姿数据（RTSP网络相机，不连接机械臂）
+python scripts/collect_aruco_poses.py --camera rtsp_webcam --no-robot
+
+# 采集手眼标定数据（棋盘格）
+python scripts/collect_handeye_data.py --camera hikvision_normal
+
+# 手眼标定
+python scripts/run_handeye_calib.py
+
+# 精度验证
+python scripts/verify_handeye.py --camera hikvision_normal --mode full
+```
+
+## 项目结构
+
+```
+robovision/          # 核心库
+├── cameras/         # 相机抽象层
+├── detection/       # ArUco / 棋盘格 / 黑色方块检测
+├── tracking/        # 卡尔曼滤波 / 位姿平滑
+├── geometry/        # 坐标变换工具
+├── calibration/     # 内参 / 手眼标定算法
+├── robot/           # JAKA 机械臂接口
+├── io/              # 文件读写工具
+├── visualization/   # 位姿可视化
+└── config/          # 配置加载器
+
+config/              # YAML 配置（相机内参、标记尺寸、检测参数）
+scripts/             # 入口脚本（替代原有各独立脚本）
+
+HK_cam/              # 海康 MVS SDK 参考代码（保留）
+Handeyecalib/        # 手眼标定遗留代码（迁移期参考）
+mecheye_python_samples/  # Mech-Eye 厂商 Python 示例
+jaka-python-sdk/     # JAKA 机械臂 Python SDK
+intrinsic_calib/     # 内参标定 C++ 工具链
+```
+
+## 数据文件格式
+
+以下格式完全向后兼容，已有数据集可直接使用：
+
+| 文件 | 格式 |
+|------|------|
+| `intrinsic_calib/intrinsic.txt` | Tab分隔，两组相机参数 |
+| `robot_tcp.txt` | CSV：`x,y,z,rx,ry,rz`（米，度，XYZ内旋）|
+| `aruco_pose_id{N}.txt` | CSV：`x,y,z,rx,ry,rz`（米，度，XYZ内旋）|
+| `Handeyecalib/hand_eye_result.txt` | 手眼标定结果 |
+| `Handeyecalib/board_to_cam.txt` | 标定板到相机位姿 |
+
+## 坐标约定
+
+- **机械臂 TCP 位姿**：`[x(m), y(m), z(m), rx(°), ry(°), rz(°)]`，XYZ内旋（JAKA格式）
+- **相机位姿**：`[tx(m), ty(m), tz(m), rx(°), ry(°), rz(°)]`，XYZ内旋
+- **手眼标定输出**：`cam2gripper`（相机到机械臂末端的变换）
+
+## 版本说明
+
+- `v0.1-legacy`：原始脚本集合，功能完整，作为重构基准线
+- `v0.2+`：重构版本，模块化库结构（开发中）
+
+## 配置
+
+相机内参、标记尺寸、检测参数均集中在 `config/` 目录的 YAML 文件中管理，
+替代原先分散在 20+ 个脚本中的硬编码。
+
+## 依赖
+
+- Python >= 3.8
+- OpenCV (with contrib, for ArUco)
+- NumPy
+- SciPy
+- PyYAML
+- Mech-Eye Python SDK (for Mech-Eye 3D camera)
+- MVS SDK (for Hikvision camera, system-installed)
+- JAKA Python SDK (jkrc)

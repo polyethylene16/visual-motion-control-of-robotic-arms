@@ -1,0 +1,62 @@
+# ============================
+# 大型二进制 / SDK 文件
+# ============================
+*.so
+*.a
+*.deb
+*.zip
+misc/
+SDK\ V2.3.1_beta3/
+MVS_STD_V3.0.1_251113/
+intrinsic_calib/build/
+intrinsic_calib/bin/
+intrinsic_calib/lib/
+
+# jaka SDK 中的 .so 文件（SDK目录本身保留）
+jaka-python-sdk/*.so
+
+# ============================
+# 大量图片数据集（建议单独管理）
+# ============================
+images/
+images_0213/
+mech_image/
+mech_image_0209/
+mech_image_0209_v2/
+web_images/
+HK_cam/frames/
+intrinsic_calib/600w_frames_0302/
+intrinsic_calib/data/
+intrinsic_calib/data100/
+intrinsic_calib/hkws_0225/
+
+# ============================
+# Python 缓存
+# ============================
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.cache/
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# ============================
+# 开发工具
+# ============================
+.env
+.venv/
+venv/
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# ============================
+# 其他
+# ============================
+mihomo
+jaka_test.ipynb
