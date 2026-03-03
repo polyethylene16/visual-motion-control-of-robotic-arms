@@ -102,6 +102,76 @@ python scripts/verify_intrinsic.py --camera hikvision_normal
 
 重投影误差参考标准：`< 0.5 px` 为优秀，`< 1.0 px` 为可用。
 
+## 手眼标定流程
+
+**配置**：Eye-in-Hand（相机固定在机械臂末端），求解相机→末端的固定变换 `T_cam2gripper`。
+**算法**：OpenCV TSAI 方法，最少需要 15 组配对姿态数据。
+
+### 第 1 步：`collect_handeye_data.py` — 采集配对数据
+
+连接相机与机械臂，将棋盘格固定在桌面，手动移动机械臂到不同姿态后按 `s` 同步保存：
+
+```bash
+python scripts/collect_handeye_data.py --camera hikvision_normal
+```
+
+| 按键 | 操作 |
+|------|------|
+| `s` | 保存当前棋盘格位姿 + 机械臂 TCP（需同时检测到棋盘格）|
+| `c` | 清空已保存数据重新采集 |
+| `q` / `ESC` | 退出 |
+
+采集结果：
+- `Handeyecalib/board_to_cam.txt` — 棋盘格→相机位姿（米，XYZ内旋）
+- `Handeyecalib/robot_tcp.txt` — 机械臂末端→基座位姿（JAKA TCP 原始单位）
+
+### 第 2 步：`run_handeye_calib.py` — 计算标定结果
+
+```bash
+python scripts/run_handeye_calib.py
+# 或指定自定义路径
+python scripts/run_handeye_calib.py \
+    --board Handeyecalib/board_to_cam.txt \
+    --robot Handeyecalib/robot_tcp.txt \
+    --output Handeyecalib/hand_eye_result.txt
+```
+
+输出结果包含：
+- `cam2gripper` 平移向量（mm）和旋转矩阵（XYZ内旋欧拉角）
+- **误差分析**：用 `T_base_target = T_g2b × T_c2g × T_board2cam` 检验各姿态下棋盘格在基座坐标系的位置一致性
+
+标定质量参考标准：
+
+| 平均误差 | 等级 |
+|----------|------|
+| < 2 mm | 优秀 |
+| < 5 mm | 良好 |
+| < 10 mm | 一般 |
+| ≥ 10 mm | 较差（建议重新采集）|
+
+结果保存为 `Handeyecalib/hand_eye_result.txt`（4×4 齐次变换矩阵）。
+
+### 第 3 步：`verify_handeye.py` — 在线精度验证
+
+加载标定结果，用 ArUco Marker 实时验证。三种模式：
+
+```bash
+# 完整验证：用标定结果预测机械臂 TCP，对比实际 TCP，输出平移误差 (mm)
+python scripts/verify_handeye.py --camera hikvision_normal --mode full
+
+# 旋转验证：观察固定位置时标记欧拉角是否稳定
+python scripts/verify_handeye.py --camera hikvision_normal --mode rotation-only
+
+# 平移验证：观察固定位置时标记平移是否稳定
+python scripts/verify_handeye.py --camera hikvision_normal --mode translation-only
+```
+
+| 按键 | 操作 |
+|------|------|
+| `空格` | 设置参考帧（机械臂移到初始位置后按）|
+| `s` | 采集验证帧，输出当次误差 |
+| `q` / `ESC` | 退出并打印汇总统计 |
+
 ## 项目结构
 
 ```
