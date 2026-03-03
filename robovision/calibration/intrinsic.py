@@ -7,6 +7,7 @@
 import logging
 import os
 from dataclasses import dataclass
+from typing import List
 
 import numpy as np
 
@@ -20,7 +21,7 @@ class IntrinsicResult:
     dist_coeffs: np.ndarray    # (N,)
 
 
-def load_intrinsic_txt(path: str) -> list[IntrinsicResult]:
+def load_intrinsic_txt(path: str) -> List[IntrinsicResult]:
     """
     加载 intrinsic_calib/intrinsic.txt 格式的内参文件。
 
@@ -82,7 +83,7 @@ def load_intrinsic_txt(path: str) -> list[IntrinsicResult]:
     return results
 
 
-def save_intrinsic_txt(path: str, results: list[IntrinsicResult]) -> None:
+def save_intrinsic_txt(path: str, results: List[IntrinsicResult]) -> None:
     """
     将内参写入 intrinsic.txt 格式（向后兼容）。
 

@@ -20,7 +20,7 @@ ArUco 检测器 | ArUco Detector
 """
 
 import logging
-from typing import Optional
+from typing import Optional, Dict, List, Tuple
 
 import cv2
 import numpy as np
@@ -55,8 +55,8 @@ class ArucoDetector:
     def __init__(
         self,
         intrinsics: CameraIntrinsics,
-        valid_ids: Optional[list[int]] = None,
-        marker_sizes: Optional[dict[int, float]] = None,
+        valid_ids: Optional[List[int]] = None,
+        marker_sizes: Optional[Dict[int, float]] = None,
         dictionary: str = 'DICT_4X4_50',
         use_kalman: bool = True,
         lost_threshold: int = 30,
@@ -122,7 +122,7 @@ class ArucoDetector:
             anomaly_confirm=detection_cfg.anomaly_confirm_frames,
         )
 
-    def _preprocess(self, frame: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def _preprocess(self, frame: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """
         图像预处理：CLAHE + 高斯模糊 + 中值去噪 + 拉普拉斯增强 + 形态学操作。
 
@@ -163,7 +163,7 @@ class ArucoDetector:
             [-half, -half, 0],
         ], dtype=np.float64)
 
-    def detect(self, frame: np.ndarray) -> dict[int, dict]:
+    def detect(self, frame: np.ndarray) -> Dict[int, dict]:
         """
         检测帧中的 ArUco Marker 并估计位姿。
 
@@ -187,8 +187,8 @@ class ArucoDetector:
         gray_blur, gray_morph = self._preprocess(frame)
         corners, ids = self._detect_markers(gray_morph)
 
-        result: dict[int, dict] = {}
-        detected_ids: list[int] = []
+        result: Dict[int, dict] = {}
+        detected_ids: List[int] = []
 
         if ids is None or len(ids) == 0:
             self._kf_cache.mark_detected([])

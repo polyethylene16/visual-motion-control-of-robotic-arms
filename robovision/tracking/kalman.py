@@ -6,7 +6,7 @@
 """
 
 import logging
-from typing import Optional
+from typing import Optional, Dict, List
 
 import cv2
 import numpy as np
@@ -87,7 +87,7 @@ class MarkerKalmanCache:
     def __init__(self, lost_threshold: int = 30, **kf_kwargs):
         self._lost_threshold = lost_threshold
         self._kf_kwargs = kf_kwargs
-        self._filters: dict[int, KalmanCornerFilter] = {}
+        self._filters: Dict[int, KalmanCornerFilter] = {}
 
     def process(self, marker_id: int, raw_corners: np.ndarray) -> np.ndarray:
         """
@@ -110,7 +110,7 @@ class MarkerKalmanCache:
             kf.lost_count = 0
             return kf.update(raw_corners)
 
-    def mark_detected(self, detected_ids: list[int]) -> None:
+    def mark_detected(self, detected_ids: List[int]) -> None:
         """标记本帧检测到的 Marker，递增未检测到的丢失计数，清理超阈值的缓存。"""
         to_remove = []
         for mid, kf in self._filters.items():

@@ -7,7 +7,7 @@ RTSP 网络相机封装 | RTSP Network Camera
 
 import logging
 import threading
-from typing import Optional
+from typing import Optional, Tuple
 
 import cv2
 import numpy as np
@@ -56,7 +56,7 @@ class RTSPCamera(CameraInterface):
                 with self._frame_lock:
                     self._latest_frame = frame.copy()
 
-    def read_frame(self) -> tuple[bool, Optional[np.ndarray]]:
+    def read_frame(self) -> Tuple[bool, Optional[np.ndarray]]:
         with self._frame_lock:
             if self._latest_frame is None:
                 return False, None

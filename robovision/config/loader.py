@@ -7,7 +7,7 @@
 import os
 import logging
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Optional, List, Dict, Tuple
 
 import numpy as np
 import yaml
@@ -77,15 +77,15 @@ class CameraConfig:
 class MarkerConfig:
     """ArUco Marker 配置。"""
     dictionary: str
-    valid_ids: list[int]
-    marker_sizes: dict[int, float]
-    pose_files: dict[int, str]
+    valid_ids: List[int]
+    marker_sizes: Dict[int, float]
+    pose_files: Dict[int, str]
 
 
 @dataclass
 class ChessboardConfig:
     """棋盘格标定板配置。"""
-    pattern_size: tuple[int, int]  # (cols, rows) 内角点数
+    pattern_size: Tuple[int, int]  # (cols, rows) 内角点数
     square_size: float             # 米
 
 
@@ -174,7 +174,7 @@ class Config:
         connection = CameraConnectionConfig.from_dict(d['connection']) if 'connection' in d else None
         return CameraConfig(name=name, type=d['type'], intrinsics=intrinsics, connection=connection)
 
-    def list_cameras(self) -> list[str]:
+    def list_cameras(self) -> List[str]:
         """列出所有已配置的相机名称。"""
         return list(self._cameras()['cameras'].keys())
 

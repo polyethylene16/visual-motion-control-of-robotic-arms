@@ -5,7 +5,7 @@ USB 相机封装 | USB Camera (V4L2 via OpenCV)
 """
 
 import logging
-from typing import Optional
+from typing import Optional, Tuple
 
 import cv2
 import numpy as np
@@ -53,7 +53,7 @@ class USBCamera(CameraInterface):
         actual_h = int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         logger.info("USB 相机已打开: device=%d, 实际分辨率=%dx%d", self._device_id, actual_w, actual_h)
 
-    def read_frame(self) -> tuple[bool, Optional[np.ndarray]]:
+    def read_frame(self) -> Tuple[bool, Optional[np.ndarray]]:
         if self._cap is None or not self._cap.isOpened():
             return False, None
         ok, frame = self._cap.read()

@@ -5,7 +5,7 @@ PnP 求解工具 | PnP Solver Utilities
 """
 
 import logging
-from typing import Optional
+from typing import Optional, Tuple
 
 import cv2
 import numpy as np
@@ -50,7 +50,7 @@ def solve_pnp_best(
     rvec_guess: Optional[np.ndarray] = None,
     tvec_guess: Optional[np.ndarray] = None,
     methods: Optional[list] = None,
-) -> tuple[bool, Optional[np.ndarray], Optional[np.ndarray], float, str]:
+) -> Tuple[bool, Optional[np.ndarray], Optional[np.ndarray], float, str]:
     """
     多方法 PnP 求解，选取重投影误差最小的结果。
 

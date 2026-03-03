@@ -16,7 +16,7 @@ import platform
 import sys
 import threading
 from ctypes import *
-from typing import Optional
+from typing import Optional, Tuple
 
 import cv2
 import numpy as np
@@ -217,7 +217,7 @@ class HikvisionCamera(CameraInterface):
 
             self._cam.MV_CC_FreeImageBuffer(out_frame)
 
-    def read_frame(self) -> tuple[bool, Optional[np.ndarray]]:
+    def read_frame(self) -> Tuple[bool, Optional[np.ndarray]]:
         """读取最新帧（非阻塞）。"""
         with self._frame_lock:
             if self._latest_frame is None:

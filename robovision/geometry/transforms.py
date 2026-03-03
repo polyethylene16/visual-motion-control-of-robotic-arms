@@ -12,6 +12,8 @@
 """
 
 import math
+from typing import Union
+
 import numpy as np
 from scipy.spatial.transform import Rotation
 
@@ -64,7 +66,7 @@ def rotmat_to_euler(R: np.ndarray, order: str = 'XYZ') -> np.ndarray:
 # 位姿向量 <-> 齐次变换矩阵
 # ============================================================
 
-def pose_to_matrix(pose: list | np.ndarray, euler_order: str = 'XYZ') -> np.ndarray:
+def pose_to_matrix(pose: Union[list, np.ndarray], euler_order: str = 'XYZ') -> np.ndarray:
     """
     位姿向量转 4x4 齐次变换矩阵。
 

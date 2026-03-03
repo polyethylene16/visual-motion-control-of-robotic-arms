@@ -6,7 +6,7 @@ Mech-Eye 3D 相机封装 | Mech-Eye 3D Camera
 """
 
 import logging
-from typing import Optional
+from typing import Optional, List, Tuple
 
 import cv2
 import numpy as np
@@ -54,7 +54,7 @@ class MechEyeCamera(CameraInterface):
         except Exception as e:
             raise RuntimeError(f"Mech-Eye 初始化失败: {e}")
 
-    def read_frame(self) -> tuple[bool, Optional[np.ndarray]]:
+    def read_frame(self) -> Tuple[bool, Optional[np.ndarray]]:
         """
         采集一帧 2D 彩色图像。
 
@@ -78,7 +78,7 @@ class MechEyeCamera(CameraInterface):
             logger.error("Mech-Eye 读帧异常: %s", e)
             return False, None
 
-    def read_frame_from_file(self, image_path: str) -> tuple[bool, Optional[np.ndarray]]:
+    def read_frame_from_file(self, image_path: str) -> Tuple[bool, Optional[np.ndarray]]:
         """从图像文件读取（用于离线处理 Mech-Eye 图片）。"""
         img = cv2.imread(image_path)
         if img is None:
@@ -115,12 +115,12 @@ class MechEyeImageFolderCamera(CameraInterface):
         self,
         intrinsics: CameraIntrinsics,
         folder: str,
-        extensions: tuple[str, ...] = ('.png', '.jpg', '.bmp'),
+        extensions: Tuple[str, ...] = ('.png', '.jpg', '.bmp'),
     ):
         self._intrinsics = intrinsics
         self._folder = folder
         self._extensions = extensions
-        self._files: list[str] = []
+        self._files: List[str] = []
         self._index = 0
 
     def open(self) -> None:
@@ -134,7 +134,7 @@ class MechEyeImageFolderCamera(CameraInterface):
         self._index = 0
         logger.info("Mech-Eye 图片文件夹模式: %s，共 %d 张", self._folder, len(self._files))
 
-    def read_frame(self) -> tuple[bool, Optional[np.ndarray]]:
+    def read_frame(self) -> Tuple[bool, Optional[np.ndarray]]:
         if self._index >= len(self._files):
             return False, None
         path = self._files[self._index]

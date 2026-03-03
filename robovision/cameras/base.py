@@ -6,7 +6,7 @@
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Tuple
 
 import numpy as np
 
@@ -60,7 +60,7 @@ class CameraInterface(ABC):
         ...
 
     @abstractmethod
-    def read_frame(self) -> tuple[bool, Optional[np.ndarray]]:
+    def read_frame(self) -> Tuple[bool, Optional[np.ndarray]]:
         """
         读取一帧图像。
 

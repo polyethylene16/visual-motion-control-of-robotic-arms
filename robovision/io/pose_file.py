@@ -1,13 +1,14 @@
 """
 位姿文件读写 | Pose File IO
 
-管理 robot_tcp.txt / aruco_pose_idN.txt 等 CSV 格式位姿文件。
-格式：每行 x,y,z,rx,ry,rz（逗号分隔）
+管理 robot_tcp.txt / aruco_pose_idN.txt 等位姿文件。
+格式：每行 x,y,z,rx,ry,rz（逗号或空白分隔均支持）
 """
 
 import logging
 import os
-from typing import Optional
+import re
+from typing import Optional, Union
 
 import numpy as np
 
@@ -35,7 +36,7 @@ class PoseFileWriter:
         mode = 'a' if self._append else 'w'
         self._file = open(self._path, mode, encoding='utf-8')
 
-    def write(self, pose: list | np.ndarray) -> None:
+    def write(self, pose: Union[list, np.ndarray]) -> None:
         """写入一行位姿数据。"""
         if self._file is None:
             self.open()
@@ -87,7 +88,7 @@ def load_pose_file(path: str, skip_empty: bool = True) -> np.ndarray:
             line = line.strip()
             if not line and skip_empty:
                 continue
-            values = [float(v) for v in line.split(',')]
+            values = [float(v) for v in re.split(r'[,\s]+', line) if v]
             if len(values) == 6:
                 poses.append(values)
             else:

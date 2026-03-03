@@ -12,7 +12,7 @@
 
 import logging
 from collections import deque
-from typing import Optional
+from typing import Optional, Dict, List
 
 import cv2
 import numpy as np
@@ -274,8 +274,8 @@ class MarkerSmootherCache:
     def __init__(self, lost_threshold: int = 30, **smoother_kwargs):
         self._lost_threshold = lost_threshold
         self._smoother_kwargs = smoother_kwargs
-        self._smoothers: dict[int, MarkerPoseSmoother] = {}
-        self._lost_counts: dict[int, int] = {}
+        self._smoothers: Dict[int, MarkerPoseSmoother] = {}
+        self._lost_counts: Dict[int, int] = {}
 
     def get_smoother(self, marker_id: int) -> MarkerPoseSmoother:
         """获取或创建指定 Marker 的平滑器。"""
@@ -284,7 +284,7 @@ class MarkerSmootherCache:
             self._lost_counts[marker_id] = 0
         return self._smoothers[marker_id]
 
-    def mark_detected(self, detected_ids: list[int]) -> None:
+    def mark_detected(self, detected_ids: List[int]) -> None:
         """更新丢失计数，清除超阈值的 Marker。"""
         to_remove = []
         for mid in list(self._smoothers.keys()):

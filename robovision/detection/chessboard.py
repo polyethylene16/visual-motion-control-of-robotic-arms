@@ -11,7 +11,7 @@
 """
 
 import logging
-from typing import Optional
+from typing import Optional, Tuple
 
 import cv2
 import numpy as np
@@ -38,7 +38,7 @@ class ChessboardDetector:
     def __init__(
         self,
         intrinsics: CameraIntrinsics,
-        pattern_size: tuple[int, int] = (11, 8),
+        pattern_size: Tuple[int, int] = (11, 8),
         square_size: float = 0.015,
         subpix_win: int = 11,
         subpix_max_iter: int = 30,
@@ -138,7 +138,7 @@ class ChessboardDetector:
         return vis
 
     @property
-    def pattern_size(self) -> tuple[int, int]:
+    def pattern_size(self) -> Tuple[int, int]:
         return self._pattern_size
 
     @property
