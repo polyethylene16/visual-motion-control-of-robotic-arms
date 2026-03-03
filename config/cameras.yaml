@@ -17,9 +17,9 @@ cameras:
       width: 2407
       height: 2160
 
-  # 海康威视工业相机 - 高倍焦距（不同镜头，独立标定）
+  # 海康威视工业相机 - 600万黑白（同一 12mm 镜头，独立标定）
   # 来源: intrinsic_calib/intrinsic.txt (第二组)
-  hikvision_highzoom:
+  hikvision_mono:
     type: hikvision
     intrinsics:
       camera_matrix:
