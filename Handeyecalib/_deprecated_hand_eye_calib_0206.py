@@ -116,17 +116,23 @@ def hand_eye_calibration(cam_data, robot_data):
                           [cam[1] * 1000], 
                           [cam[2] * 1000]])
         # 欧拉角 -> 旋转矩阵 (ZYX内旋)
+        # BUG(已知): 数据格式为 XYZ 内旋，此处错误地用 ZYX 解析，导致旋转矩阵错误。
+        # 正确应为: Rotation.from_euler('XYZ', [cam[3], cam[4], cam[5]], degrees=True)
+        # 新脚本 robovision/calibration/hand_eye.py 已修复此问题。
         R_cam = Rotation.from_euler('ZYX', [cam[5], cam[4], cam[3]], degrees=True).as_matrix()
-        
+
         R_target2cam_list.append(R_cam)
         t_target2cam_list.append(t_cam)
-        
+
         # ============ 解析机器人数据 (end2base) ============
         # 平移: 米 -> 毫米 (修改这里!)
-        t_robot = np.array([[robot[0] * 1000], 
-                            [robot[1] * 1000], 
+        t_robot = np.array([[robot[0] * 1000],
+                            [robot[1] * 1000],
                             [robot[2] * 1000]])
         # 欧拉角 -> 旋转矩阵 (ZYX内旋)
+        # BUG(已知): 数据格式为 XYZ 内旋，此处错误地用 ZYX 解析，导致旋转矩阵错误。
+        # 正确应为: Rotation.from_euler('XYZ', [robot[3], robot[4], robot[5]], degrees=True)
+        # 新脚本 robovision/calibration/hand_eye.py 已修复此问题。
         R_robot = Rotation.from_euler('ZYX', [robot[5], robot[4], robot[3]], degrees=True).as_matrix()
         
         R_gripper2base_list.append(R_robot)

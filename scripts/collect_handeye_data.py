@@ -106,10 +106,10 @@ def main():
 
             if result:
                 t = result['tvec'].flatten()
-                e = result['euler_xyz']
+                e = result['euler_zyx']
                 cv2.putText(vis, f"t(m): X={t[0]:.4f} Y={t[1]:.4f} Z={t[2]:.4f}",
                             (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
-                cv2.putText(vis, f"Euler(XYZ): {e[0]:.2f} {e[1]:.2f} {e[2]:.2f}",
+                cv2.putText(vis, f"Euler(ZYX): {e[0]:.2f} {e[1]:.2f} {e[2]:.2f}",
                             (20, 70), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
                 cv2.putText(vis, f"reproj={result['reproj_err']:.2f}px",
                             (20, 100), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 0), 2)
@@ -151,7 +151,7 @@ def main():
                 saved_count += 1
                 first_save = False
                 t = result['tvec'].flatten()
-                e = result['euler_xyz']
+                e = result['euler_zyx']
                 logger.info("[%d] 棋盘格 t=%.4f %.4f %.4f e=%.2f %.2f %.2f",
                             saved_count, t[0], t[1], t[2], e[0], e[1], e[2])
                 if tcp:

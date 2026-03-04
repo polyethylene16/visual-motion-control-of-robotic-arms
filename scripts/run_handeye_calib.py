@@ -36,7 +36,7 @@ def parse_args():
     parser.add_argument('--board', type=str, default='Handeyecalib/board_to_cam.txt',
                         help='棋盘格位姿文件（board2cam，单位：米）')
     parser.add_argument('--robot', type=str, default='Handeyecalib/robot_tcp.txt',
-                        help='机械臂位姿文件（end2base，单位：毫米）')
+                        help='机械臂位姿文件（end2base，单位：米）')
     parser.add_argument('--output', type=str, default='Handeyecalib/hand_eye_result.txt',
                         help='输出结果文件（4x4 矩阵）')
     parser.add_argument('--no-save', action='store_true', help='仅计算，不保存结果')
