@@ -155,6 +155,11 @@ class ChessboardDetector:
         return vis
 
     @property
+    def obj_pts(self) -> np.ndarray:
+        """棋盘格 3D 角点坐标（棋盘坐标系，单位米）。"""
+        return self._obj_pts
+
+    @property
     def pattern_size(self) -> Tuple[int, int]:
         return self._pattern_size
 

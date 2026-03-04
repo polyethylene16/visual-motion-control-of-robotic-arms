@@ -27,6 +27,7 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 import cv2
+import numpy as np
 
 from robovision.cameras import build_camera
 from robovision.config.loader import get_config
@@ -86,6 +87,8 @@ def main():
     robot_writer = PoseFileWriter(args.robot_output)
     saved_count = 0
     first_save = True
+    REPROJ_WARN = 1.0   # px：超过此值显示黄色
+    REPROJ_BLOCK = 2.0  # px：超过此值显示红色，禁止保存
 
     win = f"棋盘格采集 [{args.camera}]"
     cv2.namedWindow(win, cv2.WINDOW_NORMAL)
@@ -104,23 +107,46 @@ def main():
             result = detector.detect(frame)
             vis = detector.draw_result(frame, result)
 
+            reproj_ok = False
             if result:
                 t = result['tvec'].flatten()
                 e = result['euler_zyx']
+                err = result['reproj_err']
+
+                # 投影点可视化：把 3D 角点用当前位姿投回图像，与检测点对比
+                proj_pts, _ = cv2.projectPoints(
+                    detector.obj_pts,
+                    result['rvec'], result['tvec'],
+                    intrinsics.camera_matrix, intrinsics.dist_coeffs,
+                )
+                for pt in proj_pts.reshape(-1, 2):
+                    cv2.circle(vis, (int(pt[0]), int(pt[1])), 4, (0, 0, 255), -1)  # 红点=投影点
+
+                # 颜色编码：绿(<1px) 黄(1~2px) 红(>2px)
+                if err < REPROJ_WARN:
+                    err_color = (0, 255, 0)
+                    reproj_ok = True
+                elif err < REPROJ_BLOCK:
+                    err_color = (0, 200, 255)
+                    reproj_ok = True
+                else:
+                    err_color = (0, 0, 255)
+                    reproj_ok = False
+
                 cv2.putText(vis, f"t(m): X={t[0]:.4f} Y={t[1]:.4f} Z={t[2]:.4f}",
                             (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
                 cv2.putText(vis, f"Euler(ZYX): {e[0]:.2f} {e[1]:.2f} {e[2]:.2f}",
                             (20, 70), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
-                cv2.putText(vis, f"reproj={result['reproj_err']:.2f}px",
-                            (20, 100), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 0), 2)
+                cv2.putText(vis, f"reproj={err:.2f}px {'OK' if reproj_ok else 'TOO HIGH'}",
+                            (20, 100), cv2.FONT_HERSHEY_SIMPLEX, 0.8, err_color, 2)
             else:
                 cv2.putText(vis, "棋盘格未检测到", (20, 40),
                             cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 2)
 
-            h = vis.shape[0]
+            img_h = vis.shape[0]
             robot_status = "已连接" if robot_connected else "未连接"
             cv2.putText(vis, f"已保存: {saved_count} 组 | 机械臂: {robot_status} | s=保存 c=清空 r=重连 q=退出",
-                        (20, h - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (200, 200, 200), 2)
+                        (20, img_h - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (200, 200, 200), 2)
 
             # 缩放显示
             scale = 0.4
@@ -133,6 +159,10 @@ def main():
             elif key == ord('s'):
                 if result is None:
                     logger.warning("棋盘格未检测到，跳过")
+                    continue
+                if not reproj_ok:
+                    logger.warning("重投影误差 %.2fpx 过大（阈值 %.1fpx），跳过",
+                                   result['reproj_err'], REPROJ_BLOCK)
                     continue
                 tcp = robot.get_tcp_pose() if robot_connected else None
                 if tcp is None and robot_connected:
