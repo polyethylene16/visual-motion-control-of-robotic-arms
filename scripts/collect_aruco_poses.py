@@ -230,7 +230,6 @@ def main():
                     break
                 continue
 
-            raw_frame = frame.copy()
             aruco_result = detector.detect(frame)
             robot_pose = robot.get_tcp_pose() if robot_connected and robot else None
 
@@ -241,13 +240,13 @@ def main():
                 saved_counts=saved_counts,
                 saved_images=image_saver.count,
             )
-            cv2.imshow(win, vis)
+            cv2.imshow(win, cv2.resize(vis, (1280, 720), interpolation=cv2.INTER_LINEAR))
             key = cv2.waitKey(1) & 0xFF
 
             if key in (ord('q'), 27):
                 break
             elif key == ord('s'):
-                do_save(aruco_result, robot_pose, raw_frame)
+                do_save(aruco_result, robot_pose, frame.copy())
             elif key == ord('c'):
                 do_clear()
             elif key == ord('r'):

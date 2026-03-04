@@ -81,6 +81,8 @@ class HikvisionCamera(CameraInterface):
         self._latest_frame: Optional[np.ndarray] = None
         self._frame_lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._frame_event = threading.Event()
+        self._dst_buf = None
 
     def open(self) -> None:
         """枚举设备、选择并初始化相机，启动取流线程。"""
@@ -192,7 +194,9 @@ class HikvisionCamera(CameraInterface):
             ch = 1 if is_mono else 3
             w, h = out_frame.stFrameInfo.nWidth, out_frame.stFrameInfo.nHeight
             dst_len = ch * w * h
-            dst_buf = (c_ubyte * dst_len)()
+            if self._dst_buf is None or len(self._dst_buf) < dst_len:
+                self._dst_buf = (c_ubyte * dst_len)()
+            dst_buf = self._dst_buf
 
             convert_param.nWidth = w
             convert_param.nHeight = h
@@ -213,16 +217,21 @@ class HikvisionCamera(CameraInterface):
                 img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
 
             with self._frame_lock:
-                self._latest_frame = img.copy()
+                self._latest_frame = img
 
+            self._frame_event.set()
             self._cam.MV_CC_FreeImageBuffer(out_frame)
 
-    def read_frame(self) -> Tuple[bool, Optional[np.ndarray]]:
-        """读取最新帧（非阻塞）。"""
+    def read_frame(self, timeout: float = 0.0) -> Tuple[bool, Optional[np.ndarray]]:
+        """读取最新帧。timeout>0 时等待新帧到达，0 为非阻塞。"""
+        if timeout > 0:
+            if not self._frame_event.wait(timeout):
+                return False, None
+            self._frame_event.clear()
         with self._frame_lock:
             if self._latest_frame is None:
                 return False, None
-            return True, self._latest_frame.copy()
+            return True, self._latest_frame
 
     def close(self) -> None:
         """停止取流，释放相机资源。"""
