@@ -42,12 +42,14 @@ class ChessboardDetector:
         square_size: float = 0.015,
         subpix_win: int = 11,
         subpix_max_iter: int = 30,
+        detect_scale: float = 1.0,
     ):
         self._intrinsics = intrinsics
         self._pattern_size = pattern_size
         self._square_size = square_size
         self._subpix_win = subpix_win
         self._subpix_max_iter = subpix_max_iter
+        self._detect_scale = detect_scale  # <1.0 时先缩小再粗检测，subpix 回全分辨率精化
 
         # 预计算物体坐标点
         cols, rows = pattern_size
@@ -57,12 +59,14 @@ class ChessboardDetector:
         )
 
     @classmethod
-    def from_config(cls, intrinsics: CameraIntrinsics, chessboard_cfg) -> 'ChessboardDetector':
+    def from_config(cls, intrinsics: CameraIntrinsics, chessboard_cfg,
+                    detect_scale: float = 1.0) -> 'ChessboardDetector':
         """从 ChessboardConfig 构造。"""
         return cls(
             intrinsics=intrinsics,
             pattern_size=chessboard_cfg.pattern_size,
             square_size=chessboard_cfg.square_size,
+            detect_scale=detect_scale,
         )
 
     def detect(self, frame: np.ndarray) -> Optional[dict]:
@@ -84,10 +88,22 @@ class ChessboardDetector:
             失败时返回 None
         """
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        ok, corners = cv2.findChessboardCorners(gray, self._pattern_size)
-        if not ok:
-            return None
 
+        # 粗检测：缩小分辨率加速 findChessboardCorners（速度提升约 scale^-2 倍）
+        if self._detect_scale < 1.0:
+            h, w = gray.shape[:2]
+            small = cv2.resize(gray, (int(w * self._detect_scale), int(h * self._detect_scale)),
+                               interpolation=cv2.INTER_AREA)
+            ok, corners_small = cv2.findChessboardCorners(small, self._pattern_size)
+            if not ok:
+                return None
+            corners = corners_small / self._detect_scale  # 坐标映射回全分辨率
+        else:
+            ok, corners = cv2.findChessboardCorners(gray, self._pattern_size)
+            if not ok:
+                return None
+
+        # 亚像素精化在全分辨率 gray 上进行，保证精度
         criteria = (
             cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER,
             self._subpix_max_iter,

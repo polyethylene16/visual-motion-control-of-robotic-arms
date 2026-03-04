@@ -71,7 +71,11 @@ def main():
     camera = build_camera(args.camera, cfg)
     camera.open()
     intrinsics = camera.get_intrinsics()
-    detector = ChessboardDetector.from_config(intrinsics, chess_cfg)
+    # 高分辨率相机（>2MP）使用 0.25 缩放粗检测，subpix 仍在全分辨率精化
+    w, h = intrinsics.width, intrinsics.height
+    detect_scale = 0.25 if (w * h > 2_000_000) else 1.0
+    detector = ChessboardDetector.from_config(intrinsics, chess_cfg, detect_scale=detect_scale)
+    logger.info("棋盘格检测缩放比例: %.2f (图像 %dx%d)", detect_scale, w, h)
 
     logger.info("正在连接机械臂: %s", ip)
     robot_connected = robot.connect()
@@ -86,13 +90,13 @@ def main():
     win = f"棋盘格采集 [{args.camera}]"
     cv2.namedWindow(win, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(win, 1280, 720)
-    logger.info("就绪。s=保存 c=清空 q=退出")
+    logger.info("就绪。s=保存 c=清空 r=重连机械臂 q=退出")
 
     try:
         while True:
-            ok, frame = camera.read_frame()
+            ok, frame = camera.read_frame(timeout=0.1)
             if not ok or frame is None:
-                key = cv2.waitKey(10) & 0xFF
+                key = cv2.waitKey(1) & 0xFF
                 if key in (ord('q'), 27):
                     break
                 continue
@@ -114,7 +118,8 @@ def main():
                             cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 2)
 
             h = vis.shape[0]
-            cv2.putText(vis, f"已保存: {saved_count} 组 | s=保存 c=清空 q=退出",
+            robot_status = "已连接" if robot_connected else "未连接"
+            cv2.putText(vis, f"已保存: {saved_count} 组 | 机械臂: {robot_status} | s=保存 c=清空 r=重连 q=退出",
                         (20, h - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (200, 200, 200), 2)
 
             # 缩放显示
@@ -157,6 +162,11 @@ def main():
                 saved_count = 0
                 first_save = True
                 logger.info("已清空数据")
+            elif key == ord('r'):
+                logger.info("正在重新连接机械臂...")
+                robot.disconnect()
+                robot_connected = robot.connect()
+                logger.info("机械臂重连%s", "成功" if robot_connected else "失败")
     finally:
         cv2.destroyAllWindows()
         camera.close()
