@@ -49,11 +49,13 @@ class JAKARobot:
         self._sdk_path = sdk_path
         self._robot = None
         self._connected = False
+        # 在构造时立即确保 SDK 路径，os.execv 若需重启会在此触发，
+        # 避免相机已 open() 后重启导致独占句柄未释放
+        _ensure_sdk_path(sdk_path)
 
     def connect(self) -> bool:
         """连接机械臂，返回是否成功。"""
         try:
-            _ensure_sdk_path(self._sdk_path)
             import jkrc  # 延迟导入，避免 SDK 路径未设置时报错
             self._robot = jkrc.RC(self._ip)
             ret = self._robot.login()

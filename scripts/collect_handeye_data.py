@@ -64,13 +64,15 @@ def main():
     robot_cfg = cfg.get_robot()
     chess_cfg = cfg.get_chessboard()
 
+    # 先创建 JAKARobot（触发 SDK 路径检查，若需 os.execv 重启在此发生）
+    ip = args.robot_ip or robot_cfg.ip
+    robot = JAKARobot(ip=ip, sdk_path=robot_cfg.sdk_path)
+
     camera = build_camera(args.camera, cfg)
     camera.open()
     intrinsics = camera.get_intrinsics()
     detector = ChessboardDetector.from_config(intrinsics, chess_cfg)
 
-    ip = args.robot_ip or robot_cfg.ip
-    robot = JAKARobot(ip=ip, sdk_path=robot_cfg.sdk_path)
     logger.info("正在连接机械臂: %s", ip)
     robot_connected = robot.connect()
     if not robot_connected:

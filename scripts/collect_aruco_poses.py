@@ -102,6 +102,13 @@ def main():
     else:
         camera = build_camera(args.camera, cfg)
 
+    # ——— 构建机械臂接口（先创建以触发 SDK 路径检查，避免 os.execv 在 camera.open 后重启）———
+    robot = None
+    robot_connected = False
+    if args.robot:
+        ip = args.robot_ip or robot_cfg.ip
+        robot = JAKARobot(ip=ip, sdk_path=robot_cfg.sdk_path)
+
     # ——— 构建 ArUco 检测器 ———
     camera.open()
     intrinsics = camera.get_intrinsics()
@@ -109,12 +116,7 @@ def main():
     if args.no_kalman:
         detector._use_kalman = False
 
-    # ——— 构建机械臂接口 ———
-    robot = None
-    robot_connected = False
-    if args.robot:
-        ip = args.robot_ip or robot_cfg.ip
-        robot = JAKARobot(ip=ip, sdk_path=robot_cfg.sdk_path)
+    if robot is not None:
         logger.info("正在连接机械臂: %s", ip)
         robot_connected = robot.connect()
         if not robot_connected:
