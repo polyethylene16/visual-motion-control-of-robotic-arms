@@ -177,7 +177,8 @@ python scripts/collect_aruco_poses.py --camera mecheye --image-folder ./mech_ima
 
 采集结果（保存到 `--output-dir`，默认当前目录）：
 - `aruco_pose_id{N}.txt` — 每个 Marker ID 对应一个文件，每行一组位姿（米，XYZ内旋）
-- `robot_tcp.txt` — 与 ArUco 位姿逐行对应的机械臂 TCP
+- `robot_tcp_id{N}.txt` — 每个 Marker ID 独立的 TCP 文件，与 `aruco_pose_id{N}.txt` **严格行对行对齐**（多 Marker 场景必须使用此文件做精度验证）
+- `robot_tcp.txt` — 全局 TCP 文件（向后兼容，单 Marker 场景可用）
 - `images/` — 每次保存时对应的原始图片
 
 主要参数：
@@ -190,7 +191,51 @@ python scripts/collect_aruco_poses.py --camera mecheye --image-folder ./mech_ima
 
 ## 精度验证
 
-### 在线验证：`estimate_target_pose.py`
+### 离线一：`verify_aruco_motion.py` — ArUco 检测精度（与手眼解耦）
+
+比较相邻帧的运动量大小：机械臂移动了多少，ArUco 检测应当观察到同等变化量。
+**与手眼标定完全解耦**，单独反映 ArUco 检测精度。
+
+```bash
+python scripts/verify_aruco_motion.py
+python scripts/verify_aruco_motion.py \
+    --aruco-file aruco_pose_id0.txt \
+    --tcp-file robot_tcp_id0.txt \
+    --mode both
+```
+
+| 参数 | 说明 |
+|------|------|
+| `--aruco-file` | ArUco 位姿文件（默认 `aruco_pose_id0.txt`）|
+| `--tcp-file` | 与 aruco-file 行对行对齐的 TCP 文件（默认 `robot_tcp_id0.txt`）|
+| `--mode` | `translation` / `rotation` / `both`（默认 `both`）|
+| `--marker-id` | Marker ID，仅用于日志提示（默认 0）|
+
+误差定义：`|机械臂运动量 - ArUco 观测运动量|`（每对相邻帧，共 N-1 对）。
+
+### 离线二：`verify_pose_chain.py` — 全链路联合精度
+
+利用配对数据 `(aruco_i, tcp_i)` 和手眼标定结果预测 `tcp_j`，与真值对比。
+反映**手眼标定 + ArUco 检测的联合误差**。
+
+```bash
+python scripts/verify_pose_chain.py
+python scripts/verify_pose_chain.py \
+    --aruco-file aruco_pose_id0.txt \
+    --tcp-file robot_tcp_id0.txt \
+    --hand-eye Handeyecalib/hand_eye_result.txt
+```
+
+| 参数 | 说明 |
+|------|------|
+| `--aruco-file` | ArUco 位姿文件（默认 `aruco_pose_id0.txt`）|
+| `--tcp-file` | 与 aruco-file 行对行对齐的 TCP 文件（默认 `robot_tcp_id0.txt`）|
+| `--hand-eye` | 手眼标定结果（默认 `Handeyecalib/hand_eye_result.txt`）|
+| `--marker-id` | Marker ID，仅用于日志提示（默认 0）|
+
+配对方式：全组合 N*(N-1)/2 对（充分利用所有数据）。
+
+### 在线：`estimate_target_pose.py` — 实时全链路一致性
 
 实时估算目标位置（如充电口正前方）的机械臂 TCP，通过在不同机械臂位置多次采样检验整条链路的一致性。
 
@@ -211,7 +256,7 @@ python scripts/estimate_target_pose.py \
 
 屏幕实时显示：当前 ArUco 位姿、估算目标 TCP、多次采样的位置一致性（标准差，单位 mm）。
 
-> **注意**：一致性标准差反映的是**手眼标定精度**与**相机 ArUco 估计精度**的联合误差，不能单独归因。若标准差偏大，需分别用 `verify_intrinsic.py` 和手眼标定误差分析排查。
+> **注意**：一致性标准差反映的是**手眼标定精度**与**相机 ArUco 估计精度**的联合误差，不能单独归因。若标准差偏大，建议先用 `verify_aruco_motion.py` 隔离 ArUco 检测误差，再用手眼标定误差分析排查。
 
 ## 项目结构
 
