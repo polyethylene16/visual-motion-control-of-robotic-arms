@@ -2,25 +2,16 @@
 """
 ArUco 检测运动一致性验证 | ArUco Motion Consistency Verification
 
-原理：比较所有 C(N,2) 对的运动量——机械臂运动了多少，ArUco 应当反映出同等变化。
-与手眼标定解耦，单独验证 ArUco 检测精度。
-
-支持混合数据：同一文件中既有纯平移段也有纯旋转段，通过 --trans-range / --rot-range 指定，
-或使用 --auto-segment 自动检测。
+自动从 TCP 数据中检测纯平移段和纯旋转段，每段内部做 C(n,2) 全配对比较。
+不同段之间不跨组配对。与手眼标定解耦，单独验证 ArUco 检测精度。
 
 误差定义（每对 i,j）：
-    平移：|d_tool - d_cam|  （mm），其中 d_cam 来自相对变换 T_ci_t @ inv(T_cj_t)
+    平移：|d_tool - d_cam|  （mm），d_cam 来自相对变换 T_ci_t @ inv(T_cj_t)
     旋转：|theta_tool - theta_cam|  （°）
 
 用法：
-    # 自动检测纯平移/纯旋转段
-    python scripts/verify_aruco_motion.py --auto-segment
-
-    # 手动指定段（0-indexed，左闭右开）
-    python scripts/verify_aruco_motion.py --trans-range 0 11 --rot-range 11 19
-
-    # 全部数据当纯平移验证
-    python scripts/verify_aruco_motion.py --mode translation
+    python scripts/verify_aruco_motion.py
+    python scripts/verify_aruco_motion.py --aruco-file aruco.txt --tcp-file tcp.txt -v
 """
 
 import argparse
@@ -45,24 +36,16 @@ logger = logging.getLogger(__name__)
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description='ArUco 检测运动一致性验证（C(N,2) 全配对）')
+    parser = argparse.ArgumentParser(
+        description='ArUco 运动一致性验证（自动分段，C(N,2) 全配对）')
     parser.add_argument('--aruco-file', type=str, default='aruco_pose_id0.txt',
                         help='ArUco 位姿文件（米，度）')
     parser.add_argument('--tcp-file', type=str, default='robot_tcp_id0.txt',
                         help='机械臂 TCP 文件，与 aruco-file 行对行')
-    parser.add_argument('--mode', type=str, default='both',
-                        choices=['translation', 'rotation', 'both'],
-                        help='验证模式（默认 both）')
-    parser.add_argument('--trans-range', type=int, nargs=2, metavar=('START', 'END'),
-                        help='纯平移段索引范围 [START, END)，0-indexed')
-    parser.add_argument('--rot-range', type=int, nargs=2, metavar=('START', 'END'),
-                        help='纯旋转段索引范围 [START, END)，0-indexed')
-    parser.add_argument('--auto-segment', action='store_true',
-                        help='自动检测纯平移/纯旋转段（角度不变=平移，位置不变=旋转）')
     parser.add_argument('--angle-tol', type=float, default=0.05,
-                        help='自动检测：角度变化容差（度，默认 0.05）')
+                        help='角度变化容差（度，默认 0.05），相邻帧角度差 < 此值视为纯平移')
     parser.add_argument('--pos-tol', type=float, default=0.0005,
-                        help='自动检测：位置变化容差（米，默认 0.0005）')
+                        help='位置变化容差（米，默认 0.0005），相邻帧位移 < 此值视为纯旋转')
     parser.add_argument('--marker-id', type=int, default=0,
                         help='Marker ID，仅用于日志提示（默认 0）')
     parser.add_argument('--verbose', '-v', action='store_true',
@@ -71,23 +54,25 @@ def parse_args():
 
 
 # ------------------------------------------------------------------
-# 自动分段：根据机械臂 TCP 数据判断每行属于平移还是旋转
+# 自动分段
 # ------------------------------------------------------------------
 
 def auto_detect_segments(tcp_poses: np.ndarray, angle_tol: float, pos_tol: float):
     """
-    自动检测连续的纯平移段和纯旋转段。
+    根据机械臂 TCP 数据自动检测连续的纯平移段和纯旋转段。
 
-    规则（逐行与前一行比较）：
-    - 角度变化 < angle_tol 且位置变化 > pos_tol → 纯平移
-    - 位置变化 < pos_tol 且角度变化 > angle_tol → 纯旋转
-    - 其他 → 混合（不归入任何段）
+    逐行与前一行比较：
+    - 角度变化 < angle_tol 且位置变化 > pos_tol → 纯平移 'T'
+    - 位置变化 < pos_tol 且角度变化 > angle_tol → 纯旋转 'R'
+    - 其他 → 混合 'M'（不归入任何段）
 
-    将连续相同类型的行合并为段，返回段列表。
+    Returns:
+        trans_ranges: [(start, end), ...] 纯平移段列表
+        rot_ranges:   [(start, end), ...] 纯旋转段列表
+        labels:       每行的分类标签列表
     """
     N = len(tcp_poses)
-    # 每行的分类：'T' = 纯平移, 'R' = 纯旋转, 'M' = 混合/不确定
-    labels = ['M'] * N  # 第 0 行无法独立判断
+    labels = ['M'] * N
 
     for i in range(1, N):
         pos_diff = np.linalg.norm(tcp_poses[i, :3] - tcp_poses[i - 1, :3])
@@ -100,45 +85,33 @@ def auto_detect_segments(tcp_poses: np.ndarray, angle_tol: float, pos_tol: float
         elif pos_diff < pos_tol and ang_diff > angle_tol:
             labels[i] = 'R'
 
-    # 第 0 行：继承第 1 行的标签（如果存在）
+    # 第 0 行：继承第 1 行的标签
     if N > 1 and labels[1] != 'M':
         labels[0] = labels[1]
 
-    # 合并连续相同标签为段
-    trans_indices = []
-    rot_indices = []
-
-    for i, label in enumerate(labels):
-        if label == 'T':
-            trans_indices.append(i)
-        elif label == 'R':
-            rot_indices.append(i)
-
     def indices_to_ranges(indices):
-        """将 [0,1,2,5,6,7] → [(0,3), (5,8)]"""
+        """[0,1,2,5,6,7] → [(0,3), (5,8)]"""
         if not indices:
             return []
         ranges = []
-        start = indices[0]
-        prev = indices[0]
+        start = prev = indices[0]
         for idx in indices[1:]:
             if idx == prev + 1:
                 prev = idx
             else:
                 ranges.append((start, prev + 1))
-                start = idx
-                prev = idx
+                start = prev = idx
         ranges.append((start, prev + 1))
         return ranges
 
-    trans_ranges = indices_to_ranges(trans_indices)
-    rot_ranges = indices_to_ranges(rot_indices)
+    trans_ranges = indices_to_ranges([i for i, l in enumerate(labels) if l == 'T'])
+    rot_ranges = indices_to_ranges([i for i, l in enumerate(labels) if l == 'R'])
 
     return trans_ranges, rot_ranges, labels
 
 
 # ------------------------------------------------------------------
-# 核心验证函数（C(N,2) 全配对）
+# 核心验证函数
 # ------------------------------------------------------------------
 
 def rel_cam_transform(T_ci_t, T_cj_t):
@@ -163,16 +136,15 @@ def verify_translation(tcp_poses, aruco_poses, indices, verbose=False):
     """
     n = len(indices)
     if n < 2:
-        logger.warning("平移段不足 2 个点，跳过")
-        return
+        return None
 
     T_tool = [pose_to_matrix(tcp_poses[i]) for i in indices]
     T_ct = [pose_to_matrix(aruco_poses[i]) for i in indices]
+    n_pairs = n * (n - 1) // 2
 
     abs_errs_mm = []
     rel_errs = []
     cam_rel_rot_deg = []
-    n_pairs = n * (n - 1) // 2
 
     print("=" * 90)
     print(f"  [Translation] n={n}, pairs=C({n},2)={n_pairs}")
@@ -183,7 +155,7 @@ def verify_translation(tcp_poses, aruco_poses, indices, verbose=False):
     for ii in range(n):
         for jj in range(ii + 1, n):
             idx += 1
-            i_global, j_global = indices[ii], indices[jj]
+            i_g, j_g = indices[ii], indices[jj]
 
             d_tool = np.linalg.norm(T_tool[jj][:3, 3] - T_tool[ii][:3, 3])
 
@@ -199,10 +171,10 @@ def verify_translation(tcp_poses, aruco_poses, indices, verbose=False):
             cam_rel_rot_deg.append(rot_deg)
 
             if verbose:
-                print(f"  [{idx:03d}] pair ({i_global}->{j_global})"
+                print(f"  [{idx:03d}] ({i_g}->{j_g})"
                       f"  d_tool={d_tool * 1000:.3f}mm  d_cam={d_cam * 1000:.3f}mm"
                       f"  err={abs_err * 1000:.3f}mm  rel={rel_err * 100:.2f}%"
-                      f"  cam_rot={rot_deg:.4f}°")
+                      f"  cam_rot={rot_deg:.4f}")
 
     abs_errs_mm = np.array(abs_errs_mm)
     rel_errs = np.array(rel_errs)
@@ -214,15 +186,14 @@ def verify_translation(tcp_poses, aruco_poses, indices, verbose=False):
     valid_rel = rel_errs[np.isfinite(rel_errs)]
     if len(valid_rel) > 0:
         summarize(valid_rel * 100, "rel_err", "%")
-    summarize(cam_rel_rot_deg, "cam_rel_rot (should be ~0 for pure translation)", "deg")
+    summarize(cam_rel_rot_deg, "cam_rel_rot (should be ~0)", "deg")
 
-    # 判定
     thr_mean_mm, thr_max_mm = 2.0, 5.0
     thr_rot_deg = 0.3
     ok = (abs_errs_mm.mean() < thr_mean_mm and
           abs_errs_mm.max() < thr_max_mm and
           cam_rel_rot_deg.max() < thr_rot_deg)
-    print(f"  Verdict: mean<{thr_mean_mm}mm, max<{thr_max_mm}mm, cam_rot<{thr_rot_deg}°"
+    print(f"  Verdict: mean<{thr_mean_mm}mm, max<{thr_max_mm}mm, cam_rot<{thr_rot_deg}deg"
           f"  => {'PASS' if ok else 'FAIL'}")
     print("=" * 90)
     print()
@@ -236,14 +207,13 @@ def verify_rotation(tcp_poses, aruco_poses, indices, verbose=False):
     """
     n = len(indices)
     if n < 2:
-        logger.warning("旋转段不足 2 个点，跳过")
-        return
+        return None
 
     T_tool = [pose_to_matrix(tcp_poses[i]) for i in indices]
     T_ct = [pose_to_matrix(aruco_poses[i]) for i in indices]
     n_pairs = n * (n - 1) // 2
 
-    # 位置漂移检查
+    # 位置漂移 sanity check
     tool_pos = np.array([T[:3, 3] for T in T_tool])
     drift = np.linalg.norm(tool_pos - tool_pos[0], axis=1)
     max_drift_mm = drift.max() * 1000
@@ -260,7 +230,7 @@ def verify_rotation(tcp_poses, aruco_poses, indices, verbose=False):
     for ii in range(n):
         for jj in range(ii + 1, n):
             idx += 1
-            i_global, j_global = indices[ii], indices[jj]
+            i_g, j_g = indices[ii], indices[jj]
 
             R_tool_rel = T_tool[jj][:3, :3] @ T_tool[ii][:3, :3].T
             theta_tool = rotation_angle_deg(np.eye(3), R_tool_rel)
@@ -272,9 +242,9 @@ def verify_rotation(tcp_poses, aruco_poses, indices, verbose=False):
             abs_err_theta.append(err)
 
             if verbose:
-                print(f"  [{idx:03d}] pair ({i_global}->{j_global})"
-                      f"  theta_tool={theta_tool:.4f}°  theta_cam={theta_cam:.4f}°"
-                      f"  err={err:.4f}°")
+                print(f"  [{idx:03d}] ({i_g}->{j_g})"
+                      f"  theta_tool={theta_tool:.4f}  theta_cam={theta_cam:.4f}"
+                      f"  err={err:.4f}")
 
     abs_err_theta = np.array(abs_err_theta)
 
@@ -284,7 +254,7 @@ def verify_rotation(tcp_poses, aruco_poses, indices, verbose=False):
 
     thr_mean_deg, thr_max_deg = 0.2, 0.5
     ok = abs_err_theta.mean() < thr_mean_deg and abs_err_theta.max() < thr_max_deg
-    print(f"  Verdict: mean<{thr_mean_deg}°, max<{thr_max_deg}°"
+    print(f"  Verdict: mean<{thr_mean_deg}deg, max<{thr_max_deg}deg"
           f"  => {'PASS' if ok else 'FAIL'}")
     print("=" * 90)
     print()
@@ -297,10 +267,10 @@ def main():
     args = parse_args()
 
     # --- 加载数据 ---
-    logger.info("加载 ArUco 位姿: %s", args.aruco_file)
+    logger.info("ArUco: %s", args.aruco_file)
     aruco_poses = load_pose_file(args.aruco_file)
 
-    logger.info("加载 TCP 位姿:   %s", args.tcp_file)
+    logger.info("TCP:   %s", args.tcp_file)
     tcp_poses = load_pose_file(args.tcp_file)
 
     if len(aruco_poses) != len(tcp_poses):
@@ -312,65 +282,44 @@ def main():
         logger.error("至少需要 2 组数据，当前只有 %d 组", N)
         sys.exit(1)
 
+    # --- 自动分段 ---
+    trans_ranges, rot_ranges, labels = auto_detect_segments(
+        tcp_poses, args.angle_tol, args.pos_tol)
+
+    label_str = ''.join(labels)
+
     print()
     print("=" * 90)
     print(f"  ArUco Motion Consistency — Marker ID {args.marker_id}")
-    print(f"  Data: {N} poses | Method: C(N,2) all-pairs")
-    print(f"  Decoupled from hand-eye calibration")
+    print(f"  Data: {N} poses | Decoupled from hand-eye calibration")
+    print(f"  Auto-segment: {label_str}")
+    print(f"    T=translation, R=rotation, M=mixed (skipped)")
+    n_trans = sum(e - s for s, e in trans_ranges)
+    n_rot = sum(e - s for s, e in rot_ranges)
+    print(f"    Translation: {len(trans_ranges)} group(s), {n_trans} poses")
+    print(f"    Rotation:    {len(rot_ranges)} group(s), {n_rot} poses")
     print("=" * 90)
     print()
 
-    # --- 确定段范围 ---
-    trans_indices = None
-    rot_indices = None
+    # --- 每段独立验证 ---
+    found_any = False
 
-    if args.trans_range or args.rot_range:
-        # 手动指定
-        if args.trans_range:
-            s, e = args.trans_range
-            trans_indices = list(range(s, e))
-            logger.info("手动平移段: [%d, %d) → %d poses", s, e, len(trans_indices))
-        if args.rot_range:
-            s, e = args.rot_range
-            rot_indices = list(range(s, e))
-            logger.info("手动旋转段: [%d, %d) → %d poses", s, e, len(rot_indices))
+    for gi, (s, e) in enumerate(trans_ranges):
+        seg = list(range(s, e))
+        if len(seg) >= 2:
+            found_any = True
+            print(f">>> Translation Group {gi + 1}: indices [{s}, {e}), {len(seg)} poses\n")
+            verify_translation(tcp_poses, aruco_poses, seg, verbose=args.verbose)
 
-    elif args.auto_segment:
-        # 自动检测
-        trans_ranges, rot_ranges, labels = auto_detect_segments(
-            tcp_poses, args.angle_tol, args.pos_tol)
+    for gi, (s, e) in enumerate(rot_ranges):
+        seg = list(range(s, e))
+        if len(seg) >= 2:
+            found_any = True
+            print(f">>> Rotation Group {gi + 1}: indices [{s}, {e}), {len(seg)} poses\n")
+            verify_rotation(tcp_poses, aruco_poses, seg, verbose=args.verbose)
 
-        label_str = ''.join(labels)
-        logger.info("自动分段结果: %s", label_str)
-
-        if trans_ranges:
-            trans_indices = []
-            for s, e in trans_ranges:
-                trans_indices.extend(range(s, e))
-            logger.info("平移段: %s → %d poses", trans_ranges, len(trans_indices))
-        if rot_ranges:
-            rot_indices = []
-            for s, e in rot_ranges:
-                rot_indices.extend(range(s, e))
-            logger.info("旋转段: %s → %d poses", rot_ranges, len(rot_indices))
-
-    else:
-        # 没有指定段：整个数据按 mode 处理
-        all_indices = list(range(N))
-        if args.mode in ('translation', 'both'):
-            trans_indices = all_indices
-        if args.mode in ('rotation', 'both'):
-            rot_indices = all_indices
-
-    # --- 执行验证 ---
-    if args.mode in ('translation', 'both') and trans_indices and len(trans_indices) >= 2:
-        verify_translation(tcp_poses, aruco_poses, trans_indices, verbose=args.verbose)
-
-    if args.mode in ('rotation', 'both') and rot_indices and len(rot_indices) >= 2:
-        verify_rotation(tcp_poses, aruco_poses, rot_indices, verbose=args.verbose)
-
-    if not trans_indices and not rot_indices:
-        logger.warning("未检测到有效段，请检查数据或使用 --trans-range / --rot-range 手动指定")
+    if not found_any:
+        logger.warning("未检测到有效段 (>=2 poses)，请检查数据或调整 --angle-tol / --pos-tol")
 
 
 if __name__ == '__main__':
