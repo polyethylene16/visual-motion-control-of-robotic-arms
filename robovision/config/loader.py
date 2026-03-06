@@ -95,7 +95,7 @@ class RobotConfig:
     ip: str
     sdk_path: str
     timeout: int = 10
-    pose_convention: str = 'XYZ'
+    pose_convention: str = 'ZYX'
 
 
 @dataclass

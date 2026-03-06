@@ -12,5 +12,5 @@ jaka:
 
   # 位姿格式说明：
   # - TCP 位姿: [x(mm), y(mm), z(mm), rx(rad), ry(rad), rz(rad)] (JAKA原始格式)
-  # - 输出格式: [x(m), y(m), z(m), rx(°), ry(°), rz(°)] (转换后，XYZ内旋)
-  pose_convention: XYZ  # 欧拉角约定
+  # - 输出格式: [x(m), y(m), z(m), rx(°), ry(°), rz(°)] (转换后，ZYX内旋/RPY)
+  pose_convention: ZYX  # ZYX 内旋欧拉角（RPY），JAKA SDK 原生格式
