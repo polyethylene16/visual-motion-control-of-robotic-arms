@@ -28,6 +28,7 @@ HK_cam/frames/
 intrinsic_calib/600w_frames_0302/
 intrinsic_calib/data/
 intrinsic_calib/data100/
+intrinsic_calib/data_*/
 intrinsic_calib/hkws_0225/
 
 # ============================
@@ -60,3 +61,9 @@ venv/
 # ============================
 mihomo
 jaka_test.ipynb
+
+# 相机输出临时文件
+HK_cam/output_*
+
+# 备份目录
+-home-nvidia-data-hd-HD/

@@ -146,6 +146,13 @@ class ArucoDetector:
         """调用 ArUco 检测（兼容新旧 API）。"""
         try:
             params = cv2.aruco.DetectorParameters()
+            params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+            params.cornerRefinementWinSize = 5
+            params.cornerRefinementMaxIterations = 50
+            params.cornerRefinementMinAccuracy = 0.001
+            params.adaptiveThreshWinSizeMin = 3
+            params.adaptiveThreshWinSizeMax = 53
+            params.adaptiveThreshWinSizeStep = 4
             detector = cv2.aruco.ArucoDetector(self._aruco_dict, params)
             corners, ids, _ = detector.detectMarkers(gray_morph)
         except AttributeError:

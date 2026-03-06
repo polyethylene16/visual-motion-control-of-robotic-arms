@@ -67,7 +67,7 @@ def hand_eye_calibration(
         cam_data: 相机数据列表，每项 [tx(m), ty(m), tz(m), rx(°), ry(°), rz(°)]
                   含义：board2cam，平移单位米，ZYX 内旋欧拉角（度），即 R = Rz(rz)@Ry(ry)@Rx(rx)
         robot_data: 机器人数据列表，每项 [tx(m), ty(m), tz(m), rx(°), ry(°), rz(°)]
-                    含义：end2base，平移单位米（由 JAKARobot.get_tcp_pose() 写入），ZYX 内旋欧拉角（度，JAKA SDK 格式）
+                    含义：end2base，平移单位米（由 JAKARobot.get_tcp_pose() 写入），ZYX 内旋欧拉角（度，JAKA SDK 格式，R=Rz@Ry@Rx）
         method: OpenCV 手眼标定方法，默认 TSAI
 
     Returns:
@@ -85,7 +85,7 @@ def hand_eye_calibration(
         R_t2c_list.append(R_cam)
         t_t2c_list.append(t_cam)
 
-        # 解析机器人数据 (end2base)，平移米 -> 毫米，欧拉角 ZYX（JAKA SDK 原生格式）
+        # 解析机器人数据 (end2base)，平移米 -> 毫米，欧拉角 ZYX（与旧脚本 euler_xyz_to_rotation 一致: R=Rz@Ry@Rx）
         t_robot = np.array([[robot[0] * 1000], [robot[1] * 1000], [robot[2] * 1000]])
         R_robot = euler_to_rotmat(robot[3], robot[4], robot[5], order='ZYX')
         R_g2b_list.append(R_robot)

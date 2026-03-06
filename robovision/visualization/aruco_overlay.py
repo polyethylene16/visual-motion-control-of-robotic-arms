@@ -14,7 +14,7 @@ from robovision.cameras.base import CameraIntrinsics
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 FONT_SCALE_SMALL = 0.8
 FONT_SCALE_MID = 1.0
-CORNER_RADIUS = 3
+CORNER_RADIUS = 8
 LINE_THICKNESS = 2
 
 
@@ -68,10 +68,12 @@ def draw_aruco_result(
             box_color = (255, 255, 0)
 
         cv2.polylines(vis, [corners], True, box_color, LINE_THICKNESS)
-        for j, (x, y) in enumerate(corners):
-            cv2.circle(vis, (x, y), CORNER_RADIUS, (0, 255, 0), -1)
-            cv2.putText(vis, str(j + 1), (x + 6, y - 6), FONT, FONT_SCALE_SMALL,
+        for j, (cx, cy) in enumerate(corners):
+            cv2.circle(vis, (cx, cy), CORNER_RADIUS, (0, 255, 0), -1)
+            cv2.putText(vis, str(j + 1), (cx + 6, cy - 6), FONT, FONT_SCALE_SMALL,
                         (0, 255, 0), LINE_THICKNESS)
+            cv2.putText(vis, f"({cx},{cy})", (cx + 12, cy + 28), FONT, 0.7,
+                        (0, 200, 0), 2)
 
         center = (int(np.mean(corners[:, 0])), int(np.mean(corners[:, 1])))
         size_cm = marker_length * 100

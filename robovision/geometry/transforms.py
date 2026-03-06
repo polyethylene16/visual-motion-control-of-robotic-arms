@@ -7,8 +7,8 @@
 - verification_hkws_cam_0225.py: pose_to_matrix(), matrix_to_pose()
 
 坐标约定（euler_order 参数）：
-- 'XYZ': 内旋 Rx @ Ry @ Rz（JAKA机械臂格式，手眼标定数据格式）
-- 'ZYX': 内旋 Rz @ Ry @ Rx（verification脚本格式）
+- 'XYZ': scipy XYZ intrinsic → R = Rx @ Ry @ Rz
+- 'ZYX': scipy ZYX intrinsic → R = Rz @ Ry @ Rx（JAKA SDK 和手眼标定数据均用此约定）
 """
 
 import math

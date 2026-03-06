@@ -26,9 +26,9 @@ chessboard:
   pattern_size: [11, 8]
 
   # 每格物理尺寸（米）
-  square_size: 0.015   # 1.5cm
+  square_size: 0.025   # 2.5cm
 
   # 用于手眼标定的棋盘格
   handeye:
     pattern_size: [11, 8]
-    square_size: 0.015
+    square_size: 0.025

@@ -217,7 +217,7 @@ class HikvisionCamera(CameraInterface):
                 img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
 
             with self._frame_lock:
-                self._latest_frame = img
+                self._latest_frame = img.copy()
 
             self._frame_event.set()
             self._cam.MV_CC_FreeImageBuffer(out_frame)

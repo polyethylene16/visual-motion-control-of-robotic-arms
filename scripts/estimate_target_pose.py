@@ -48,6 +48,7 @@ from robovision.io.pose_file import load_pose_file, save_pose_file
 from robovision.geometry.transforms import (
     pose_to_matrix, matrix_to_pose, compute_new_tool_pose,
 )
+from robovision.visualization.aruco_overlay import draw_aruco_result
 
 logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(name)s: %(message)s')
 logger = logging.getLogger(__name__)
@@ -64,8 +65,8 @@ def parse_args():
                         help='手眼标定结果文件（4x4 矩阵）')
     parser.add_argument('--aruco-ref', type=str, default='aruco_pose_ref.txt',
                         help='参考 ArUco 位姿文件（不存在则按 r 键现场保存）')
-    parser.add_argument('--target-marker', type=int, default=0,
-                        help='用于估计的 ArUco Marker ID（默认 0）')
+    parser.add_argument('--target-marker', type=int, default=1,
+                        help='用于估计的 ArUco Marker ID（默认 1）')
     parser.add_argument('--robot-ip', type=str, default=None,
                         help='机械臂 IP（覆盖 config/robot.yaml）')
     parser.add_argument('--debug', action='store_true')
@@ -126,15 +127,15 @@ def main():
     else:
         logger.info("参考位姿文件不存在，将机械臂移到参考位置后按 r 键保存")
 
+    # ——— 机械臂（先于相机，因 JAKARobot 可能 os.execv 重启进程）———
+    ip = args.robot_ip or robot_cfg.ip
+    robot = JAKARobot(ip=ip, sdk_path=robot_cfg.sdk_path)
+
     # ——— 相机与检测器 ———
     camera = build_camera(args.camera, cfg)
     camera.open()
     intrinsics = camera.get_intrinsics()
     detector = ArucoDetector.from_config(intrinsics, marker_cfg, detection_cfg)
-
-    # ——— 机械臂（可选）———
-    ip = args.robot_ip or robot_cfg.ip
-    robot = JAKARobot(ip=ip, sdk_path=robot_cfg.sdk_path)
     robot_connected = robot.connect()
     if not robot_connected:
         logger.warning("机械臂连接失败，无法读取当前 TCP，估算功能不可用")
@@ -158,26 +159,26 @@ def main():
             aruco_result = detector.detect(frame)
             target_data = aruco_result.get(target_id)
 
-            vis = frame.copy()
+            # ——— ArUco 可视化（角点、坐标轴、位姿文字）———
+            tcp = None
+            if robot_connected:
+                tcp = robot.get_tcp_pose()
+            vis = draw_aruco_result(
+                frame, aruco_result, intrinsics,
+                robot_pose=tcp,
+                use_kalman=False,
+                robot_connected=robot_connected,
+            )
             h, w = vis.shape[:2]
-            y = 35
+            y = 35 + len(aruco_result) * 100 + 80  # 跳过 draw_aruco_result 已绘制的区域
 
-            # ——— ArUco 检测结果 ———
-            if target_data:
-                t = target_data['tvec_m2c'].flatten()
-                e = target_data['euler_m2c_xyz']
-                _put(vis, f"ID{target_id}  t(m): X={t[0]:.4f} Y={t[1]:.4f} Z={t[2]:.4f}", y, (0, 255, 0))
-                y += 28
-                _put(vis, f"       Euler(XYZ): Rx={e[0]:.2f} Ry={e[1]:.2f} Rz={e[2]:.2f}", y, (0, 255, 0))
-                y += 40
-            else:
-                _put(vis, f"ID{target_id} 未检测到", y, (0, 0, 255))
+            if not target_data:
+                _put(vis, f"ID{target_id} NOT DETECTED", y, (0, 0, 255))
                 y += 40
 
             # ——— 估算目标 TCP ———
             estimated = None
             if T_aruco2cam_ref is not None and target_data is not None and robot_connected:
-                tcp = robot.get_tcp_pose()
                 if tcp is not None:
                     T_g2b_cur = pose_to_matrix(tcp, euler_order='XYZ')
                     T_aruco2cam_cur = _aruco_to_matrix(target_data)
@@ -190,7 +191,7 @@ def main():
                     estimated = matrix_to_pose(T_g2b_ref, euler_order='XYZ')
 
             if estimated:
-                _put(vis, "目标 TCP:", y, (255, 200, 0))
+                _put(vis, "Target TCP:", y, (255, 200, 0))
                 y += 28
                 _put(vis,
                      f"  X={estimated[0]:.4f}  Y={estimated[1]:.4f}  Z={estimated[2]:.4f}",
@@ -207,13 +208,13 @@ def main():
                          y, (180, 180, 180))
                     y += 28
             elif T_aruco2cam_ref is None:
-                _put(vis, "请移到参考位置后按 r 保存参考", y, (0, 165, 255))
+                _put(vis, "Move to ref pos, press r to save ref", y, (0, 165, 255))
                 y += 30
 
             # ——— 状态栏 ———
-            ref_str = "参考已设置" if T_aruco2cam_ref is not None else "参考未设置"
-            robot_str = "机械臂已连" if robot_connected else "无机械臂"
-            _put(vis, f"{ref_str} | {robot_str} | r=设参考  s=采样  q=退出",
+            ref_str = "Ref:SET" if T_aruco2cam_ref is not None else "Ref:NONE"
+            robot_str = "Robot:ON" if robot_connected else "Robot:OFF"
+            _put(vis, f"{ref_str} | {robot_str} | r=SetRef  s=Sample  q=Quit",
                  h - 20, (140, 140, 140))
 
             scale = 0.4
