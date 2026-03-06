@@ -193,25 +193,32 @@ python scripts/collect_aruco_poses.py --camera mecheye --image-folder ./mech_ima
 
 ### 离线一：`verify_aruco_motion.py` — ArUco 检测精度（与手眼解耦）
 
-比较相邻帧的运动量大小：机械臂移动了多少，ArUco 检测应当观察到同等变化量。
+自动从 TCP 数据中检测**纯平移段**（角度不变）和**纯旋转段**（位置不变），
+每段内部做 C(n,2) 全配对比较。不同段之间不跨组配对。
 **与手眼标定完全解耦**，单独反映 ArUco 检测精度。
+
+支持混合数据：同一文件中既有纯平移数据也有纯旋转数据，甚至多组不同角度下的纯平移，
+脚本会自动识别并分组独立验证。
 
 ```bash
 python scripts/verify_aruco_motion.py
 python scripts/verify_aruco_motion.py \
     --aruco-file aruco_pose_id0.txt \
-    --tcp-file robot_tcp_id0.txt \
-    --mode both
+    --tcp-file robot_tcp_id0.txt -v
 ```
 
 | 参数 | 说明 |
 |------|------|
 | `--aruco-file` | ArUco 位姿文件（默认 `aruco_pose_id0.txt`）|
 | `--tcp-file` | 与 aruco-file 行对行对齐的 TCP 文件（默认 `robot_tcp_id0.txt`）|
-| `--mode` | `translation` / `rotation` / `both`（默认 `both`）|
+| `--angle-tol` | 角度变化容差（度，默认 0.05），相邻帧角度差 < 此值视为纯平移 |
+| `--pos-tol` | 位置变化容差（米，默认 0.0005），相邻帧位移 < 此值视为纯旋转 |
 | `--marker-id` | Marker ID，仅用于日志提示（默认 0）|
+| `-v` | 打印每对配对的详细信息 |
 
-误差定义：`|机械臂运动量 - ArUco 观测运动量|`（每对相邻帧，共 N-1 对）。
+误差定义：
+- **平移**：`|d_tool - d_cam|`（mm），C(n,2) 全配对
+- **旋转**：`|theta_tool - theta_cam|`（°），C(n,2) 全配对
 
 ### 离线二：`verify_pose_chain.py` — 全链路联合精度
 
