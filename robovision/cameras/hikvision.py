@@ -211,7 +211,6 @@ class HikvisionCamera(CameraInterface):
             arr = np.frombuffer(dst_buf, dtype=np.uint8, count=dst_len)
             if is_mono:
                 img = arr.reshape(h, w)
-                img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
             else:
                 img = arr.reshape(h, w, 3)
                 img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)

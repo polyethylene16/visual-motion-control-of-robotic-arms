@@ -46,7 +46,11 @@ def draw_aruco_result(
     """
     K = intrinsics.camera_matrix
     dist = intrinsics.dist_coeffs
-    vis = frame.copy()
+    # 灰度输入转 BGR（mono 相机直接输出 gray）
+    if frame.ndim == 2:
+        vis = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+    else:
+        vis = frame.copy()
     h, w = vis.shape[:2]
     info_y = 40
 

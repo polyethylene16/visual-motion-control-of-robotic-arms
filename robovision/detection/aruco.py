@@ -52,6 +52,9 @@ class ArucoDetector:
         smoother_kwargs: 传递给 MarkerPoseSmoother 的参数
     """
 
+    # 粗检测阶段的最大宽度（超过此宽度的图像会被缩小）
+    COARSE_MAX_WIDTH = 1280
+
     def __init__(
         self,
         intrinsics: CameraIntrinsics,
@@ -70,9 +73,13 @@ class ArucoDetector:
         self._use_kalman = use_kalman
         self._lost_threshold = lost_threshold
 
-        # ArUco 字典
+        # ArUco 字典 + 缓存检测器（避免每帧重建）
         dict_id = getattr(cv2.aruco, dictionary, cv2.aruco.DICT_4X4_50)
         self._aruco_dict = cv2.aruco.getPredefinedDictionary(dict_id)
+        self._aruco_detector = self._build_aruco_detector()
+
+        # CLAHE 对象复用
+        self._clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
 
         # 卡尔曼滤波缓存
         self._kf_cache = MarkerKalmanCache(
@@ -122,28 +129,8 @@ class ArucoDetector:
             anomaly_confirm=detection_cfg.anomaly_confirm_frames,
         )
 
-    def _preprocess(self, frame: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        图像预处理：CLAHE + 高斯模糊 + 中值去噪 + 拉普拉斯增强 + 形态学操作。
-
-        Returns:
-            (gray_blur, gray_morph): 中间结果用于亚像素精化，最终结果用于检测
-        """
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-        gray_clahe = clahe.apply(gray)
-        gray_blur = cv2.GaussianBlur(gray_clahe, (3, 3), 0)
-        gray_denoised = cv2.medianBlur(gray_blur, 3)
-        laplacian = cv2.Laplacian(gray_denoised, cv2.CV_64F)
-        gray_edges = cv2.convertScaleAbs(laplacian)
-        gray_final = cv2.addWeighted(gray_denoised, 0.7, gray_edges, 0.3, 0)
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
-        gray_morph = cv2.morphologyEx(gray_final, cv2.MORPH_OPEN, kernel)
-        gray_morph = cv2.morphologyEx(gray_morph, cv2.MORPH_CLOSE, kernel)
-        return gray_blur, gray_morph
-
-    def _detect_markers(self, gray_morph: np.ndarray):
-        """调用 ArUco 检测（兼容新旧 API）。"""
+    def _build_aruco_detector(self):
+        """构建 ArUco 检测器对象（缓存复用，避免每帧重建）。"""
         try:
             params = cv2.aruco.DetectorParameters()
             params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
@@ -153,11 +140,38 @@ class ArucoDetector:
             params.adaptiveThreshWinSizeMin = 3
             params.adaptiveThreshWinSizeMax = 53
             params.adaptiveThreshWinSizeStep = 4
-            detector = cv2.aruco.ArucoDetector(self._aruco_dict, params)
-            corners, ids, _ = detector.detectMarkers(gray_morph)
+            return cv2.aruco.ArucoDetector(self._aruco_dict, params)
         except AttributeError:
+            return None  # 旧 API，fallback 在 _detect_markers 中处理
+
+    def _preprocess(self, gray: np.ndarray) -> np.ndarray:
+        """
+        图像预处理：CLAHE + 高斯模糊 + 形态学操作。
+
+        精简版：去掉 medianBlur（与 GaussianBlur 重复）和 Laplacian 锐化
+        （ArUco 二值化检测不需要）。
+
+        Args:
+            gray: 灰度图像
+
+        Returns:
+            gray_morph: 预处理后的灰度图，用于 ArUco 检测
+        """
+        gray_clahe = self._clahe.apply(gray)
+        gray_blur = cv2.GaussianBlur(gray_clahe, (3, 3), 0)
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+        gray_morph = cv2.morphologyEx(gray_blur, cv2.MORPH_OPEN, kernel)
+        gray_morph = cv2.morphologyEx(gray_morph, cv2.MORPH_CLOSE, kernel)
+        return gray_morph
+
+    def _detect_markers(self, gray_morph: np.ndarray):
+        """调用 ArUco 检测（兼容新旧 API），复用缓存的检测器对象。"""
+        if self._aruco_detector is not None:
+            corners, ids, _ = self._aruco_detector.detectMarkers(gray_morph)
+        else:
             params = cv2.aruco.DetectorParameters_create()
-            corners, ids, _ = cv2.aruco.detectMarkers(gray_morph, self._aruco_dict, parameters=params)
+            corners, ids, _ = cv2.aruco.detectMarkers(
+                gray_morph, self._aruco_dict, parameters=params)
         return corners, ids
 
     def _build_obj_pts(self, marker_length: float) -> np.ndarray:
@@ -174,12 +188,17 @@ class ArucoDetector:
         """
         检测帧中的 ArUco Marker 并估计位姿。
 
+        优化策略：降分辨率粗检测 + 全分辨率亚像素精化。
+        - 粗检测阶段将图像缩小到 COARSE_MAX_WIDTH，大幅减少计算量
+        - 角点坐标映射回全分辨率后，在全分辨率灰度图上做 cornerSubPix
+        - PnP 使用全分辨率角点 + 全分辨率内参，精度不损失
+
         Args:
-            frame: BGR 图像，shape (H, W, 3)
+            frame: BGR 图像 (H, W, 3) 或灰度图像 (H, W)
 
         Returns:
             dict[marker_id, data_dict]，其中 data_dict 包含：
-            - raw_corners: 原始检测角点 (4, 2)
+            - raw_corners: 原始检测角点 (4, 2)（全分辨率坐标）
             - filtered_corners: 滤波 + 亚像素精化角点 (4, 2)
             - rvec_m2c: 旋转向量 (3, 1)，Marker -> Camera
             - tvec_m2c: 平移向量 (3, 1)，Marker -> Camera（米）
@@ -191,7 +210,25 @@ class ArucoDetector:
         """
         K = self._intrinsics.camera_matrix
         dist = self._intrinsics.dist_coeffs
-        gray_blur, gray_morph = self._preprocess(frame)
+
+        # 灰度转换（兼容 mono 灰度输入）
+        if frame.ndim == 2:
+            gray_full = frame
+        else:
+            gray_full = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+
+        # 降分辨率粗检测
+        h, w = gray_full.shape[:2]
+        if w > self.COARSE_MAX_WIDTH:
+            scale = self.COARSE_MAX_WIDTH / w
+            gray_small = cv2.resize(
+                gray_full, None, fx=scale, fy=scale,
+                interpolation=cv2.INTER_AREA)
+        else:
+            scale = 1.0
+            gray_small = gray_full
+
+        gray_morph = self._preprocess(gray_small)
         corners, ids = self._detect_markers(gray_morph)
 
         result: Dict[int, dict] = {}
@@ -214,9 +251,18 @@ class ArucoDetector:
         unique_ids, unique_idx = np.unique(valid_ids_arr, return_index=True)
         valid_corners = [valid_corners[i] for i in unique_idx]
 
+        # 全分辨率灰度图（用于亚像素精化）
+        gray_blur_full = cv2.GaussianBlur(gray_full, (3, 3), 0)
+
         for i, marker_id in enumerate(unique_ids):
             marker_id = int(marker_id)
-            raw_corners = valid_corners[i].reshape(4, 2)
+            raw_corners_small = valid_corners[i].reshape(4, 2)
+
+            # 映射角点回全分辨率
+            if scale != 1.0:
+                raw_corners = raw_corners_small / scale
+            else:
+                raw_corners = raw_corners_small
             detected_ids.append(marker_id)
 
             marker_length = self._marker_sizes.get(marker_id, 0.10)
@@ -228,16 +274,16 @@ class ArucoDetector:
             else:
                 filtered = raw_corners.copy()
 
-            # 亚像素精化
+            # 亚像素精化（在全分辨率灰度图上）
             corners_subpix = filtered.astype(np.float32).reshape(-1, 1, 2)
             cv2.cornerSubPix(
-                gray_blur, corners_subpix,
+                gray_blur_full, corners_subpix,
                 winSize=(5, 5), zeroZone=(-1, -1),
                 criteria=(cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001),
             )
             refined_corners = corners_subpix.reshape(4, 2).astype(np.float64)
 
-            # PnP 求解
+            # PnP 求解（全分辨率内参）
             smoother = self._smoother_cache.get_smoother(marker_id)
             ok, rvec, tvec, reproj_err, method = solve_pnp_best(
                 obj_pts, refined_corners, K, dist,
