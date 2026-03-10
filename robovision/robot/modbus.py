@@ -8,6 +8,7 @@ Modbus TCP 机械臂接口 | Modbus Robot Interface
 """
 
 import logging
+import time
 from typing import Optional, Tuple
 
 from robovision.robot.base import RobotBase
@@ -129,6 +130,22 @@ class ModbusRobot(RobotBase):
         """轮询等待目标寄存器归零。"""
         self._ensure_driver()
         return self._driver.wait_until_idle(reg_addr, timeout)
+
+    def move_and_wait(self, target, timeout: float = 30.0) -> bool:
+        """直线运动并等待完成。返回 True=成功到达。"""
+        ret = self.move_linear(target)
+        if ret != 0:
+            logger.warning("move_linear 指令下发失败 (ret=%d)", ret)
+            return False
+        time.sleep(0.1)  # 等运动启动
+        start = time.time()
+        while time.time() - start < timeout:
+            status = self.get_status()
+            if status == 0:
+                return True
+            time.sleep(0.1)
+        logger.warning("move_and_wait 超时 (%.1fs)", timeout)
+        return False
 
     def __enter__(self) -> 'ModbusRobot':
         self.connect()
