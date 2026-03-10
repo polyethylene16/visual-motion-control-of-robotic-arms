@@ -221,16 +221,39 @@ class Config:
             square_size=d['square_size'],
         )
 
-    def get_robot(self) -> RobotConfig:
-        """获取机械臂配置。"""
+    def get_robot(self, driver: Optional[str] = None) -> RobotConfig:
+        """获取机械臂配置。
+
+        Args:
+            driver: 驱动类型 ('jaka'/'modbus')，None 时使用配置文件的 default_driver
+        """
         raw = self._robot()
-        # 兼容旧格式（顶层 key 为 'jaka'）和新格式（顶层 key 为 'robot'）
+
+        # 新格式：多驱动并存（有 'drivers' 键）
+        if 'drivers' in raw:
+            drv = driver or raw.get('default_driver', 'modbus')
+            drivers = raw['drivers']
+            if drv not in drivers:
+                raise KeyError(f"驱动 '{drv}' 未在 robot.yaml 中配置。可用: {list(drivers.keys())}")
+            d = drivers[drv]
+            network = NetworkConfig.from_dict(d['network']) if 'network' in d else None
+            return RobotConfig(
+                ip=d['ip'],
+                sdk_path=d.get('sdk_path', ''),
+                driver=drv,
+                port=d.get('port', 502),
+                timeout=raw.get('timeout', d.get('timeout', 10)),
+                pose_convention=raw.get('pose_convention', d.get('pose_convention', 'ZYX')),
+                network=network,
+            )
+
+        # 兼容旧格式（顶层 key 为 'robot' 或 'jaka'）
         d = raw.get('robot', raw.get('jaka', {}))
         network = NetworkConfig.from_dict(d['network']) if 'network' in d else None
         return RobotConfig(
             ip=d['ip'],
             sdk_path=d.get('sdk_path', ''),
-            driver=d.get('driver', 'jaka'),
+            driver=driver or d.get('driver', 'jaka'),
             port=d.get('port', 502),
             timeout=d.get('timeout', 10),
             pose_convention=d.get('pose_convention', 'ZYX'),

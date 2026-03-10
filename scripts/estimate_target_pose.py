@@ -113,7 +113,7 @@ def main():
     cfg = get_config()
     marker_cfg = cfg.get_marker()
     detection_cfg = cfg.get_detection()
-    robot_cfg = cfg.get_robot()
+    robot_cfg = cfg.get_robot(driver=args.robot_driver)
 
     # ——— 加载手眼标定结果 ———
     T_c2g = load_hand_eye_result(args.hand_eye)
@@ -133,8 +133,6 @@ def main():
     # ——— 机械臂（先于相机，因 build_robot 可能触发 os.execv 重启进程）———
     if args.robot_ip:
         robot_cfg.ip = args.robot_ip
-    if args.robot_driver:
-        robot_cfg.driver = args.robot_driver
     robot = build_robot(robot_cfg)
 
     # ——— 相机与检测器 ———

@@ -1,29 +1,29 @@
 # 机械臂配置 | Robot Configuration
+# 支持多驱动并存，通过 default_driver 或命令行 --robot-driver 选择
 
-robot:
-  # 驱动类型：'jaka' 或 'modbus'
-  driver: modbus
+# 默认驱动（不传 --robot-driver 时使用）
+default_driver: modbus
 
-  # 机械臂 IP 地址
-  ip: "192.168.1.133"
+# 共享参数
+timeout: 10
+pose_convention: ZYX
 
-  # JAKA Python SDK 路径（仅 jaka 驱动需要）
-  sdk_path: "/home/nvidia/Downloads/HD/HD_0304/jaka-python-sdk"
+# 各驱动独立配置
+drivers:
+  modbus:
+    ip: "192.168.1.133"
+    port: 502
+    network:
+      iface: eth0
+      local_ip: "192.168.1.132/24"
+      target_ip: "192.168.1.133"
+      delete_default_route: true
 
-  # Modbus TCP 端口（仅 modbus 驱动需要，默认 502）
-  port: 502
-
-  # 连接超时（秒）
-  timeout: 10
-
-  # 位姿格式说明：
-  # - 输出格式: [x(m), y(m), z(m), rx(°), ry(°), rz(°)]
-  # - 欧拉角约定: ZYX 内旋（RPY），两种驱动一致
-  pose_convention: ZYX
-
-  # 网络接口自动配置（eth0 连接 Modbus 机械臂）
-  network:
-    iface: eth0
-    local_ip: "192.168.1.132/24"
-    target_ip: "192.168.1.133"
-    delete_default_route: true
+  jaka:
+    ip: "192.168.1.106"
+    sdk_path: "/home/nvidia/Downloads/HD/HD_0304/jaka-python-sdk"
+    network:
+      iface: eth0
+      local_ip: "192.168.1.132/24"
+      target_ip: "192.168.1.106"
+      delete_default_route: true

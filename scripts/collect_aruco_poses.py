@@ -94,7 +94,9 @@ def main():
     cfg = get_config()
     marker_cfg = cfg.get_marker()
     detection_cfg = cfg.get_detection()
-    robot_cfg = cfg.get_robot()
+    robot_cfg = cfg.get_robot(driver=args.robot_driver)
+    if args.robot_ip:
+        robot_cfg.ip = args.robot_ip
 
     # ——— 构建相机 ———
     if args.image_folder:
@@ -109,10 +111,6 @@ def main():
     robot = None
     robot_connected = False
     if args.robot:
-        if args.robot_ip:
-            robot_cfg.ip = args.robot_ip
-        if args.robot_driver:
-            robot_cfg.driver = args.robot_driver
         robot = build_robot(robot_cfg)
 
     # ——— 构建 ArUco 检测器 ———

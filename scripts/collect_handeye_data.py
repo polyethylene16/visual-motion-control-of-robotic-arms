@@ -65,14 +65,12 @@ def main():
         logging.getLogger().setLevel(logging.DEBUG)
 
     cfg = get_config()
-    robot_cfg = cfg.get_robot()
+    robot_cfg = cfg.get_robot(driver=args.robot_driver)
     chess_cfg = cfg.get_chessboard()
 
     # 先创建机械臂（触发 SDK 路径检查，若需 os.execv 重启在此发生）
     if args.robot_ip:
         robot_cfg.ip = args.robot_ip
-    if args.robot_driver:
-        robot_cfg.driver = args.robot_driver
     robot = build_robot(robot_cfg)
 
     camera = build_camera(args.camera, cfg)
