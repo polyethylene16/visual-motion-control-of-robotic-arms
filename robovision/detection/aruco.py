@@ -71,6 +71,7 @@ class ArucoDetector:
         self._valid_ids = set(valid_ids) if valid_ids is not None else {0, 1, 2}
         self._marker_sizes = marker_sizes or {0: 0.10, 1: 0.015, 2: 0.04}
         self._use_kalman = use_kalman
+        self._use_smoother = True
         self._lost_threshold = lost_threshold
 
         # ArUco 字典 + 缓存检测器（避免每帧重建）
@@ -300,7 +301,14 @@ class ArucoDetector:
                 continue
 
             # 位姿平滑 + 异常检测
-            smooth_result = smoother.smooth(rvec, tvec, reproj_err, method)
+            if self._use_smoother:
+                smooth_result = smoother.smooth(rvec, tvec, reproj_err, method)
+            else:
+                R_m2c, _ = cv2.Rodrigues(rvec)
+                smooth_result = {
+                    'rvec_m2c': rvec, 'tvec_m2c': tvec, 'R_m2c': R_m2c,
+                    'reproj_err': reproj_err, 'status': 'OK', 'method': method,
+                }
 
             # 计算 XYZ 欧拉角
             euler_xyz = rotmat_to_euler(smooth_result['R_m2c'], order='XYZ')

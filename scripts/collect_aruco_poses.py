@@ -198,7 +198,11 @@ def main():
 
     # ——— 离线文件夹模式 ———
     if args.image_folder:
+        detector._use_kalman = False
+        detector._use_smoother = False
+        logger.info("离线模式：已自动禁用卡尔曼滤波和位姿平滑")
         logger.info("开始处理图片文件夹...")
+        vis_saver = ImageSaver(os.path.join(out_dir, 'vis'))
         idx = 0
         while True:
             ok, frame = camera.read_frame()
@@ -207,10 +211,21 @@ def main():
             raw_frame = frame.copy()
             aruco_result = detector.detect(frame)
             robot_pose = robot.get_tcp_pose() if robot_connected else None
+
+            # 可视化 + 保存
+            vis = draw_aruco_result(
+                frame, aruco_result, intrinsics,
+                robot_pose=robot_pose,
+                robot_connected=robot_connected,
+                saved_counts=saved_counts,
+                saved_images=image_saver.count,
+            )
+            vis_saver.save(vis)
+
             do_save(aruco_result, robot_pose, raw_frame)
             idx += 1
             logger.info("已处理 %d 帧", idx)
-        logger.info("文件夹处理完成，共 %d 帧", idx)
+        logger.info("文件夹处理完成，共 %d 帧，可视化图片保存至 %s", idx, vis_saver.output_dir)
         camera.close()
         if robot:
             robot.disconnect()
