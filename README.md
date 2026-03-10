@@ -59,11 +59,38 @@ ping -c 1 -I eth0 192.168.1.133   # 机械臂
 ping -c 1 -I eth1 192.168.1.64    # 相机
 ```
 
+## 机械臂驱动选择
+
+支持两种机械臂驱动，通过 `config/robot.yaml` 的 `driver` 字段配置：
+
+| 驱动 | 说明 | 依赖 |
+|------|------|------|
+| `modbus` | Modbus TCP 通用机械臂 | pymodbus |
+| `jaka` | JAKA 协作机器人 | jkrc SDK |
+
+默认使用配置文件中的 `driver` 值，也可通过命令行 `--robot-driver` 覆盖：
+
+```bash
+# 使用配置文件默认驱动（当前为 modbus）
+python scripts/collect_aruco_poses.py --camera hikvision_normal
+
+# 命令行指定 JAKA 驱动
+python scripts/collect_aruco_poses.py --camera hikvision_normal --robot-driver jaka
+
+# 命令行指定 Modbus + 自定义 IP
+python scripts/collect_aruco_poses.py --camera hikvision_normal --robot-driver modbus --robot-ip 192.168.1.200
+
+# 不连接机械臂
+python scripts/collect_aruco_poses.py --camera hikvision_normal --no-robot
+```
+
+优先级：**命令行 `--robot-driver` / `--robot-ip` > `config/robot.yaml`**。
+
 ## 快速开始
 
 ```bash
 # 采集 ArUco 位姿数据（海康相机 + 机械臂，自动配网）
-python scripts/collect_aruco_poses.py --camera hikvision_normal --robot
+python scripts/collect_aruco_poses.py --camera hikvision_normal
 
 # 采集 ArUco 位姿数据（RTSP网络相机，不连接机械臂）
 python scripts/collect_aruco_poses.py --camera rtsp_webcam --no-robot
