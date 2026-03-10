@@ -1,16 +1,22 @@
-# JAKA 机械臂配置 | JAKA Robot Configuration
+# 机械臂配置 | Robot Configuration
 
-jaka:
-  # 机械臂默认 IP 地址
+robot:
+  # 驱动类型：'jaka' 或 'modbus'
+  driver: jaka
+
+  # 机械臂 IP 地址
   ip: "192.168.1.106"
 
-  # JAKA Python SDK 路径
+  # JAKA Python SDK 路径（仅 jaka 驱动需要）
   sdk_path: "/home/nvidia/data/hd/HD/jaka-python-sdk"
+
+  # Modbus TCP 端口（仅 modbus 驱动需要，默认 502）
+  # port: 502
 
   # 连接超时（秒）
   timeout: 10
 
   # 位姿格式说明：
-  # - TCP 位姿: [x(mm), y(mm), z(mm), rx(rad), ry(rad), rz(rad)] (JAKA原始格式)
-  # - 输出格式: [x(m), y(m), z(m), rx(°), ry(°), rz(°)] (转换后，ZYX内旋/RPY)
-  pose_convention: ZYX  # ZYX 内旋欧拉角（RPY），JAKA SDK 原生格式
+  # - 输出格式: [x(m), y(m), z(m), rx(°), ry(°), rz(°)]
+  # - 欧拉角约定: ZYX 内旋（RPY），两种驱动一致
+  pose_convention: ZYX

@@ -14,6 +14,8 @@ from typing import Optional
 
 import numpy as np
 
+from robovision.robot.base import RobotBase
+
 logger = logging.getLogger(__name__)
 
 
@@ -28,7 +30,7 @@ def _ensure_sdk_path(sdk_path: str) -> None:
         sys.path.insert(0, sdk_path)
 
 
-class JAKARobot:
+class JAKARobot(RobotBase):
     """
     JAKA 协作机器人接口。
 

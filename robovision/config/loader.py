@@ -94,6 +94,8 @@ class RobotConfig:
     """机械臂配置。"""
     ip: str
     sdk_path: str
+    driver: str = 'jaka'     # 'jaka' 或 'modbus'
+    port: int = 502           # 仅 modbus 用
     timeout: int = 10
     pose_convention: str = 'ZYX'
 
@@ -199,12 +201,16 @@ class Config:
 
     def get_robot(self) -> RobotConfig:
         """获取机械臂配置。"""
-        d = self._robot()['jaka']
+        raw = self._robot()
+        # 兼容旧格式（顶层 key 为 'jaka'）和新格式（顶层 key 为 'robot'）
+        d = raw.get('robot', raw.get('jaka', {}))
         return RobotConfig(
             ip=d['ip'],
-            sdk_path=d['sdk_path'],
+            sdk_path=d.get('sdk_path', ''),
+            driver=d.get('driver', 'jaka'),
+            port=d.get('port', 502),
             timeout=d.get('timeout', 10),
-            pose_convention=d.get('pose_convention', 'XYZ'),
+            pose_convention=d.get('pose_convention', 'ZYX'),
         )
 
     def get_detection(self) -> DetectionConfig:
