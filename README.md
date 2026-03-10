@@ -61,14 +61,14 @@ ping -c 1 -I eth1 192.168.1.64    # 相机
 
 ## 机械臂驱动选择
 
-支持两种机械臂驱动，通过 `config/robot.yaml` 的 `driver` 字段配置：
+支持两种机械臂驱动，在 `config/robot.yaml` 中同时配置，运行时按名选择：
 
-| 驱动 | 说明 | 依赖 |
-|------|------|------|
-| `modbus` | Modbus TCP 通用机械臂 | pymodbus |
-| `jaka` | JAKA 协作机器人 | jkrc SDK |
+| 驱动 | IP | 说明 | 依赖 |
+|------|-----|------|------|
+| `modbus` | 192.168.1.133 | Modbus TCP 通用机械臂 | pymodbus |
+| `jaka` | 192.168.1.106 | JAKA 协作机器人 | jkrc SDK |
 
-默认使用配置文件中的 `driver` 值，也可通过命令行 `--robot-driver` 覆盖：
+`robot.yaml` 中通过 `default_driver` 设置默认驱动（当前为 `modbus`），每个驱动有独立的 IP、端口、SDK 路径和网络配置。运行时可通过命令行 `--robot-driver` 覆盖：
 
 ```bash
 # 使用配置文件默认驱动（当前为 modbus）
