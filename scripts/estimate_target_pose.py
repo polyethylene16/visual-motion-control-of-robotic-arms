@@ -42,7 +42,7 @@ import numpy as np
 from robovision.cameras import build_camera
 from robovision.config.loader import get_config
 from robovision.detection.aruco import ArucoDetector
-from robovision.robot.jaka import JAKARobot
+from robovision.robot import build_robot
 from robovision.calibration.hand_eye import load_hand_eye_result
 from robovision.io.pose_file import load_pose_file, save_pose_file
 from robovision.geometry.transforms import (
@@ -69,6 +69,9 @@ def parse_args():
                         help='用于估计的 ArUco Marker ID（默认 1）')
     parser.add_argument('--robot-ip', type=str, default=None,
                         help='机械臂 IP（覆盖 config/robot.yaml）')
+    parser.add_argument('--robot-driver', type=str, default=None,
+                        choices=['jaka', 'modbus'],
+                        help='机械臂驱动类型（覆盖 config/robot.yaml）')
     parser.add_argument('--debug', action='store_true')
     return parser.parse_args()
 
@@ -127,9 +130,12 @@ def main():
     else:
         logger.info("参考位姿文件不存在，将机械臂移到参考位置后按 r 键保存")
 
-    # ——— 机械臂（先于相机，因 JAKARobot 可能 os.execv 重启进程）———
-    ip = args.robot_ip or robot_cfg.ip
-    robot = JAKARobot(ip=ip, sdk_path=robot_cfg.sdk_path)
+    # ——— 机械臂（先于相机，因 build_robot 可能触发 os.execv 重启进程）———
+    if args.robot_ip:
+        robot_cfg.ip = args.robot_ip
+    if args.robot_driver:
+        robot_cfg.driver = args.robot_driver
+    robot = build_robot(robot_cfg)
 
     # ——— 相机与检测器 ———
     camera = build_camera(args.camera, cfg)

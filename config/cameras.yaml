@@ -16,6 +16,10 @@ cameras:
       dist_coeffs: [-0.044741, 0.248489, 0.000704809, -0.00125216, 0.0953588]
       width: 2407
       height: 2160
+    network:
+      iface: eth1
+      local_ip: "192.168.1.100/24"
+      target_ip: "192.168.1.64"
 
   # 海康威视工业相机 - 600万黑白（同一 12mm 镜头，独立标定）
   # 来源: intrinsic_calib/intrinsic.txt (第二组)
@@ -29,6 +33,10 @@ cameras:
       dist_coeffs: [0.0186325, -1.30301, 0.00317111, -0.0028216, 11.5479]
       width: 3072
       height: 2048
+    network:
+      iface: eth1
+      local_ip: "192.168.1.100/24"
+      target_ip: "192.168.1.64"
 
   # 4K USB 相机
   # 来源: chessboard_est_usb_cam_0206.py

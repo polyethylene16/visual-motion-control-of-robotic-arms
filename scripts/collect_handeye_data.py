@@ -32,7 +32,7 @@ import numpy as np
 from robovision.cameras import build_camera
 from robovision.config.loader import get_config
 from robovision.detection.chessboard import ChessboardDetector
-from robovision.robot.jaka import JAKARobot
+from robovision.robot import build_robot
 from robovision.io.pose_file import PoseFileWriter
 
 logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(name)s: %(message)s')
@@ -48,6 +48,9 @@ def parse_args():
                         help='相机名称（config/cameras.yaml 中的键）')
     parser.add_argument('--robot-ip', type=str, default=None,
                         help='机械臂 IP（覆盖 config/robot.yaml）')
+    parser.add_argument('--robot-driver', type=str, default=None,
+                        choices=['jaka', 'modbus'],
+                        help='机械臂驱动类型（覆盖 config/robot.yaml）')
     parser.add_argument('--board-output', type=str, default='Handeyecalib/board_to_cam.txt',
                         help='棋盘格位姿输出文件')
     parser.add_argument('--robot-output', type=str, default='Handeyecalib/robot_tcp.txt',
@@ -65,9 +68,12 @@ def main():
     robot_cfg = cfg.get_robot()
     chess_cfg = cfg.get_chessboard()
 
-    # 先创建 JAKARobot（触发 SDK 路径检查，若需 os.execv 重启在此发生）
-    ip = args.robot_ip or robot_cfg.ip
-    robot = JAKARobot(ip=ip, sdk_path=robot_cfg.sdk_path)
+    # 先创建机械臂（触发 SDK 路径检查，若需 os.execv 重启在此发生）
+    if args.robot_ip:
+        robot_cfg.ip = args.robot_ip
+    if args.robot_driver:
+        robot_cfg.driver = args.robot_driver
+    robot = build_robot(robot_cfg)
 
     camera = build_camera(args.camera, cfg)
     camera.open()
@@ -78,7 +84,7 @@ def main():
     detector = ChessboardDetector.from_config(intrinsics, chess_cfg, detect_scale=detect_scale)
     logger.info("棋盘格检测缩放比例: %.2f (图像 %dx%d)", detect_scale, w, h)
 
-    logger.info("正在连接机械臂: %s", ip)
+    logger.info("正在连接机械臂: %s", robot_cfg.ip)
     robot_connected = robot.connect()
     if not robot_connected:
         logger.warning("机械臂连接失败，将以无机械臂模式运行")

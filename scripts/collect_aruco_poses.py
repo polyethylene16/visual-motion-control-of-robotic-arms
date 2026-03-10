@@ -47,7 +47,7 @@ from robovision.cameras.mecheye import MechEyeImageFolderCamera
 from robovision.cameras.base import CameraIntrinsics
 from robovision.config.loader import get_config
 from robovision.detection.aruco import ArucoDetector
-from robovision.robot.jaka import JAKARobot
+from robovision.robot import build_robot
 from robovision.io.pose_file import PoseFileWriter
 from robovision.io.image_saver import ImageSaver
 from robovision.visualization.aruco_overlay import draw_aruco_result
@@ -73,6 +73,9 @@ def parse_args():
                         help='不连接机械臂')
     parser.add_argument('--robot-ip', type=str, default=None,
                         help='机械臂 IP（覆盖 config/robot.yaml）')
+    parser.add_argument('--robot-driver', type=str, default=None,
+                        choices=['jaka', 'modbus'],
+                        help='机械臂驱动类型（覆盖 config/robot.yaml）')
     parser.add_argument('--image-folder', type=str, default=None,
                         help='Mech-Eye 离线图片文件夹路径（设置后以文件夹模式运行）')
     parser.add_argument('--output-dir', type=str, default='.',
@@ -106,8 +109,11 @@ def main():
     robot = None
     robot_connected = False
     if args.robot:
-        ip = args.robot_ip or robot_cfg.ip
-        robot = JAKARobot(ip=ip, sdk_path=robot_cfg.sdk_path)
+        if args.robot_ip:
+            robot_cfg.ip = args.robot_ip
+        if args.robot_driver:
+            robot_cfg.driver = args.robot_driver
+        robot = build_robot(robot_cfg)
 
     # ——— 构建 ArUco 检测器 ———
     camera.open()
@@ -117,7 +123,7 @@ def main():
         detector._use_kalman = False
 
     if robot is not None:
-        logger.info("正在连接机械臂: %s", ip)
+        logger.info("正在连接机械臂: %s", robot_cfg.ip)
         robot_connected = robot.connect()
         if not robot_connected:
             logger.warning("机械臂连接失败，以无机械臂模式运行")

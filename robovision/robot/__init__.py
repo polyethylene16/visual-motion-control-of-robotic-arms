@@ -19,6 +19,12 @@ def build_robot(robot_cfg) -> RobotBase:
     Returns:
         RobotBase 子类实例
     """
+    # 自动配置网络接口
+    if getattr(robot_cfg, 'network', None):
+        from robovision.network import ensure_interface
+        n = robot_cfg.network
+        ensure_interface(n.iface, n.local_ip, n.target_ip, n.delete_default_route)
+
     driver = getattr(robot_cfg, 'driver', 'jaka')
     if driver == 'jaka':
         from robovision.robot.jaka import JAKARobot

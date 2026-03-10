@@ -33,6 +33,12 @@ def build_camera(camera_name: str, config=None) -> CameraInterface:
     cam_cfg = cfg.get_camera(camera_name)
     intrinsics = CameraIntrinsics.from_config(cam_cfg.intrinsics, name=camera_name)
 
+    # 自动配置网络接口
+    if cam_cfg.network:
+        from robovision.network import ensure_interface
+        n = cam_cfg.network
+        ensure_interface(n.iface, n.local_ip, n.target_ip, n.delete_default_route)
+
     if cam_cfg.type == 'hikvision':
         return HikvisionCamera(intrinsics=intrinsics)
     elif cam_cfg.type == 'usb':

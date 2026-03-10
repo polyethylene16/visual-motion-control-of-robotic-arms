@@ -24,6 +24,24 @@ def _load_yaml(path: str) -> dict:
 
 
 @dataclass
+class NetworkConfig:
+    """网络接口配置（用于自动配网）。"""
+    iface: str           # e.g. "eth0"
+    local_ip: str        # e.g. "192.168.1.132/24"
+    target_ip: str       # e.g. "192.168.1.133"
+    delete_default_route: bool = False
+
+    @classmethod
+    def from_dict(cls, d: dict) -> 'NetworkConfig':
+        return cls(
+            iface=d['iface'],
+            local_ip=d['local_ip'],
+            target_ip=d['target_ip'],
+            delete_default_route=d.get('delete_default_route', False),
+        )
+
+
+@dataclass
 class CameraIntrinsicsConfig:
     """相机内参数据类（从 YAML 解析）。"""
     camera_matrix: np.ndarray   # shape (3, 3)
@@ -71,6 +89,7 @@ class CameraConfig:
     type: str                          # 'hikvision' | 'usb' | 'rtsp' | 'mecheye'
     intrinsics: CameraIntrinsicsConfig
     connection: Optional[CameraConnectionConfig] = None
+    network: Optional[NetworkConfig] = None
 
 
 @dataclass
@@ -98,6 +117,7 @@ class RobotConfig:
     port: int = 502           # 仅 modbus 用
     timeout: int = 10
     pose_convention: str = 'ZYX'
+    network: Optional[NetworkConfig] = None
 
 
 @dataclass
@@ -174,7 +194,9 @@ class Config:
         d = raw[name]
         intrinsics = CameraIntrinsicsConfig.from_dict(d['intrinsics'])
         connection = CameraConnectionConfig.from_dict(d['connection']) if 'connection' in d else None
-        return CameraConfig(name=name, type=d['type'], intrinsics=intrinsics, connection=connection)
+        network = NetworkConfig.from_dict(d['network']) if 'network' in d else None
+        return CameraConfig(name=name, type=d['type'], intrinsics=intrinsics,
+                            connection=connection, network=network)
 
     def list_cameras(self) -> List[str]:
         """列出所有已配置的相机名称。"""
@@ -204,6 +226,7 @@ class Config:
         raw = self._robot()
         # 兼容旧格式（顶层 key 为 'jaka'）和新格式（顶层 key 为 'robot'）
         d = raw.get('robot', raw.get('jaka', {}))
+        network = NetworkConfig.from_dict(d['network']) if 'network' in d else None
         return RobotConfig(
             ip=d['ip'],
             sdk_path=d.get('sdk_path', ''),
@@ -211,6 +234,7 @@ class Config:
             port=d.get('port', 502),
             timeout=d.get('timeout', 10),
             pose_convention=d.get('pose_convention', 'ZYX'),
+            network=network,
         )
 
     def get_detection(self) -> DetectionConfig:

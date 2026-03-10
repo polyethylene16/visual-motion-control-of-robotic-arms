@@ -21,13 +21,48 @@
 ## 硬件环境
 
 - 平台：NVIDIA Jetson (ARM64 / Tegra)
-- 机械臂：JAKA 协作机器人
+- 机械臂：JAKA 协作机器人 / Modbus TCP 机械臂
 - 操作系统：Linux (Ubuntu)
+
+## 网络拓扑与自动配置
+
+系统运行需要两个以太网接口分别连接相机和机械臂。网络配置**已集成到代码中**，运行脚本时自动完成，无需手动执行 shell 脚本。
+
+| 接口 | 本机 IP | 目标设备 | 目标 IP | 配置来源 |
+|------|---------|----------|---------|----------|
+| eth0 | 192.168.1.132/24 | Modbus 机械臂 | 192.168.1.133 | `config/robot.yaml` |
+| eth1 | 192.168.1.100/24 | 海康威视相机 | 192.168.1.64 | `config/cameras.yaml` |
+
+两个接口处于同一子网 `192.168.1.x`，通过 host route (`/32`) 区分流量走向。
+
+自动配网流程（`robovision/network.py` → `ensure_interface()`）：
+1. `ip link set <iface> up` — 启用接口
+2. `ip addr add` — 分配本机 IP（已存在则跳过）
+3. `ip route replace <target>/32 dev <iface>` — 添加 host route
+4. 可选：删除默认路由（防止 VPN 冲突）
+5. `ping -c 1` — 验证可达性
+
+> **注意**：需要 `sudo` 权限执行网络配置命令。
+
+### 验证网络连通性
+
+```bash
+# 检查接口 IP 分配
+ip addr show eth0 | grep inet
+ip addr show eth1 | grep inet
+
+# 检查 host route
+ip route | grep 192.168.1
+
+# 手动测试可达性
+ping -c 1 -I eth0 192.168.1.133   # 机械臂
+ping -c 1 -I eth1 192.168.1.64    # 相机
+```
 
 ## 快速开始
 
 ```bash
-# 采集 ArUco 位姿数据（海康相机 + 机械臂）
+# 采集 ArUco 位姿数据（海康相机 + 机械臂，自动配网）
 python scripts/collect_aruco_poses.py --camera hikvision_normal --robot
 
 # 采集 ArUco 位姿数据（RTSP网络相机，不连接机械臂）
@@ -274,7 +309,8 @@ robovision/          # 核心库
 ├── tracking/        # 卡尔曼滤波 / 位姿平滑
 ├── geometry/        # 坐标变换工具
 ├── calibration/     # 内参 / 手眼标定算法
-├── robot/           # JAKA 机械臂接口
+├── robot/           # 机械臂接口（JAKA / Modbus）+ build_robot() 工厂
+├── network.py       # 网络接口自动配置
 ├── io/              # 文件读写工具
 ├── visualization/   # 位姿可视化
 └── config/          # 配置加载器
@@ -339,4 +375,5 @@ intrinsic_calib/     # 内参标定 C++ 工具链
 - PyYAML
 - Mech-Eye Python SDK (for Mech-Eye 3D camera)
 - MVS SDK (for Hikvision camera, system-installed)
-- JAKA Python SDK (jkrc)
+- pymodbus (for Modbus TCP robot)
+- JAKA Python SDK (jkrc, optional)
