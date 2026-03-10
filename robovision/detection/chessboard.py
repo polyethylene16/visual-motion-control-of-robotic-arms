@@ -87,7 +87,10 @@ class ChessboardDetector:
             - pose_m: [tx, ty, tz, rx, ry, rz] 位姿向量（米，度）
             失败时返回 None
         """
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        if len(frame.shape) == 2 or frame.shape[2] == 1:
+            gray = frame
+        else:
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
 
         # 粗检测：缩小分辨率加速 findChessboardCorners（速度提升约 scale^-2 倍）
         if self._detect_scale < 1.0:

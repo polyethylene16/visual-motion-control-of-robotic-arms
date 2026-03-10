@@ -59,7 +59,7 @@ cv2.setUseOptimized(True)
 
 def parse_args():
     parser = argparse.ArgumentParser(description='在线目标位姿估计')
-    parser.add_argument('--camera', type=str, default='hikvision_normal',
+    parser.add_argument('--camera', type=str, default='hikvision_mono',
                         help='cameras.yaml 中的相机名称')
     parser.add_argument('--hand-eye', type=str, default='Handeyecalib/hand_eye_result.txt',
                         help='手眼标定结果文件（4x4 矩阵）')

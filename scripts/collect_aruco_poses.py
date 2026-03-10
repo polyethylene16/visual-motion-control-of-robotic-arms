@@ -65,7 +65,7 @@ cv2.setUseOptimized(True)
 
 def parse_args():
     parser = argparse.ArgumentParser(description='ArUco 位姿采集')
-    parser.add_argument('--camera', type=str, default='hikvision_normal',
+    parser.add_argument('--camera', type=str, default='hikvision_mono',
                         help='相机名称（config/cameras.yaml 中的键）')
     parser.add_argument('--robot', action='store_true', default=True,
                         help='连接机械臂（默认）')
