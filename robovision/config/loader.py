@@ -187,9 +187,12 @@ class Config:
             self._detection_raw = _load_yaml(os.path.join(self._dir, 'detection.yaml'))
         return self._detection_raw
 
-    def get_camera(self, name: str) -> CameraConfig:
-        """获取指定相机配置。"""
-        raw = self._cameras()['cameras']
+    def get_camera(self, name: Optional[str] = None) -> CameraConfig:
+        """获取指定相机配置。name=None 时使用 default_camera。"""
+        data = self._cameras()
+        if name is None:
+            name = data.get('default_camera', 'hikvision_mono')
+        raw = data['cameras']
         if name not in raw:
             available = list(raw.keys())
             raise KeyError(f"相机 '{name}' 未在配置中找到。可用: {available}")

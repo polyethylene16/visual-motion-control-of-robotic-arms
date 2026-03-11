@@ -45,7 +45,7 @@ _IMAGE_EXTS = ('*.png', '*.jpg', '*.jpeg', '*.bmp')
 
 def parse_args():
     parser = argparse.ArgumentParser(description='内参标定验证')
-    parser.add_argument('--camera', type=str, default='hikvision_normal',
+    parser.add_argument('--camera', type=str, default=None,
                         help='cameras.yaml 中的相机名称')
     parser.add_argument('--image-dir', type=str, default=None,
                         help='离线图片文件夹路径（支持 png/jpg/bmp）；不提供则使用实时相机')

@@ -124,8 +124,8 @@ def _signal_handler(signum, frame):
 
 def parse_args():
     parser = argparse.ArgumentParser(description='自动手眼标定数据采集')
-    parser.add_argument('--camera', type=str, default='hikvision_mono',
-                        help='相机名称（config/cameras.yaml 中的键）')
+    parser.add_argument('--camera', type=str, default=None,
+                        help='相机名称（默认使用 cameras.yaml 中的 default_camera）')
     parser.add_argument('--robot-driver', type=str, default=None,
                         choices=['jaka', 'modbus', 'crp'],
                         help='机械臂驱动类型（覆盖 config/robot.yaml）')

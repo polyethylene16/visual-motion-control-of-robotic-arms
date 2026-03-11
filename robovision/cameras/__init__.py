@@ -17,12 +17,12 @@ __all__ = [
 ]
 
 
-def build_camera(camera_name: str, config=None) -> CameraInterface:
+def build_camera(camera_name=None, config=None) -> CameraInterface:
     """
     工厂函数：根据配置名称创建相机实例。
 
     Args:
-        camera_name: config/cameras.yaml 中的相机名称
+        camera_name: config/cameras.yaml 中的相机名称，None 时使用 default_camera
         config: Config 实例，None 时使用默认配置
 
     Returns:
@@ -31,7 +31,7 @@ def build_camera(camera_name: str, config=None) -> CameraInterface:
     from robovision.config.loader import get_config
     cfg = config or get_config()
     cam_cfg = cfg.get_camera(camera_name)
-    intrinsics = CameraIntrinsics.from_config(cam_cfg.intrinsics, name=camera_name)
+    intrinsics = CameraIntrinsics.from_config(cam_cfg.intrinsics, name=cam_cfg.name)
 
     # 自动配置网络接口
     if cam_cfg.network:
