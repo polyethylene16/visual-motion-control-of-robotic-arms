@@ -12,8 +12,10 @@ intrinsic_calib/build/
 intrinsic_calib/bin/
 intrinsic_calib/lib/
 
-# jaka SDK 中的 .so 文件（SDK目录本身保留）
-jaka-python-sdk/*.so
+# third_party 中的 SDK .so 文件需要追踪
+!third_party/jaka-python-sdk/*.so
+!third_party/crp_robot_sdk/libRobotService.so
+!third_party/crp_robot_sdk/crp_robot/robot_bridge.so
 
 # ============================
 # 大量图片数据集（建议单独管理）

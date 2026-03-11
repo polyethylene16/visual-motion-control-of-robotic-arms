@@ -48,6 +48,10 @@ class JAKARobot(RobotBase):
 
     def __init__(self, ip: str, sdk_path: str):
         self._ip = ip
+        # 将相对路径转为绝对路径（相对于项目根目录）
+        if not os.path.isabs(sdk_path):
+            project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+            sdk_path = os.path.join(project_root, sdk_path)
         self._sdk_path = sdk_path
         self._robot = None
         self._connected = False

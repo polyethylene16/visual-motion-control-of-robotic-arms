@@ -21,9 +21,20 @@ drivers:
 
   jaka:
     ip: "192.168.1.106"
-    sdk_path: "/home/nvidia/Downloads/HD/HD_0304/jaka-python-sdk"
+    sdk_path: "third_party/jaka-python-sdk"
     network:
       iface: eth0
       local_ip: "192.168.1.132/24"
       target_ip: "192.168.1.106"
+      delete_default_route: true
+
+  crp:
+    ip: "192.168.1.133"
+    so_path: "third_party/crp_robot_sdk/libRobotService.so"
+    sdk_path: "third_party/crp_robot_sdk"
+    disable_hardware: true
+    network:
+      iface: eth0
+      local_ip: "192.168.1.132/24"
+      target_ip: "192.168.1.133"
       delete_default_route: true

@@ -49,7 +49,7 @@ def parse_args():
     parser.add_argument('--robot-ip', type=str, default=None,
                         help='机械臂 IP（覆盖 config/robot.yaml）')
     parser.add_argument('--robot-driver', type=str, default=None,
-                        choices=['jaka', 'modbus'],
+                        choices=['jaka', 'modbus', 'crp'],
                         help='机械臂驱动类型（覆盖 config/robot.yaml）')
     parser.add_argument('--board-output', type=str, default='Handeyecalib/board_to_cam.txt',
                         help='棋盘格位姿输出文件')

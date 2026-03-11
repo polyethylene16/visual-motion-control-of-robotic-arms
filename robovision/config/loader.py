@@ -113,8 +113,10 @@ class RobotConfig:
     """机械臂配置。"""
     ip: str
     sdk_path: str
-    driver: str = 'jaka'     # 'jaka' 或 'modbus'
+    driver: str = 'jaka'     # 'jaka' / 'modbus' / 'crp'
     port: int = 502           # 仅 modbus 用
+    so_path: str = ''         # crp: libRobotService.so 路径
+    disable_hardware: bool = True  # crp: connect 参数
     timeout: int = 10
     pose_convention: str = 'ZYX'
     network: Optional[NetworkConfig] = None
@@ -242,6 +244,8 @@ class Config:
                 sdk_path=d.get('sdk_path', ''),
                 driver=drv,
                 port=d.get('port', 502),
+                so_path=d.get('so_path', ''),
+                disable_hardware=d.get('disable_hardware', True),
                 timeout=raw.get('timeout', d.get('timeout', 10)),
                 pose_convention=raw.get('pose_convention', d.get('pose_convention', 'ZYX')),
                 network=network,
@@ -255,6 +259,8 @@ class Config:
             sdk_path=d.get('sdk_path', ''),
             driver=driver or d.get('driver', 'jaka'),
             port=d.get('port', 502),
+            so_path=d.get('so_path', ''),
+            disable_hardware=d.get('disable_hardware', True),
             timeout=d.get('timeout', 10),
             pose_convention=d.get('pose_convention', 'ZYX'),
             network=network,

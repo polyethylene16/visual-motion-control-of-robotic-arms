@@ -74,7 +74,7 @@ def parse_args():
     parser.add_argument('--robot-ip', type=str, default=None,
                         help='机械臂 IP（覆盖 config/robot.yaml）')
     parser.add_argument('--robot-driver', type=str, default=None,
-                        choices=['jaka', 'modbus'],
+                        choices=['jaka', 'modbus', 'crp'],
                         help='机械臂驱动类型（覆盖 config/robot.yaml）')
     parser.add_argument('--image-folder', type=str, default=None,
                         help='Mech-Eye 离线图片文件夹路径（设置后以文件夹模式运行）')

@@ -99,7 +99,7 @@ def build_waypoints():
 
 def pose_to_cartesian(wp):
     """轨迹点 (m, deg) → CartesianPose (mm, deg)。"""
-    from robot_driver.robot_driver_interface import CartesianPose
+    from third_party.robot_driver.robot_driver_interface import CartesianPose
     x_m, y_m, z_m, rx, ry, rz = wp
     return CartesianPose(
         x=x_m * 1000.0,
@@ -127,7 +127,7 @@ def parse_args():
     parser.add_argument('--camera', type=str, default='hikvision_mono',
                         help='相机名称（config/cameras.yaml 中的键）')
     parser.add_argument('--robot-driver', type=str, default=None,
-                        choices=['jaka', 'modbus'],
+                        choices=['jaka', 'modbus', 'crp'],
                         help='机械臂驱动类型（覆盖 config/robot.yaml）')
     parser.add_argument('--board-output', type=str, default='Handeyecalib/board_to_cam.txt',
                         help='棋盘格位姿输出文件')

@@ -42,7 +42,7 @@ class ModbusRobot(RobotBase):
     def _ensure_driver(self):
         """延迟创建 RobotInterface 实例。"""
         if self._driver is None:
-            from robot_driver.robot_driver_interface import RobotInterface
+            from third_party.robot_driver.robot_driver_interface import RobotInterface
             self._driver = RobotInterface(
                 ip=self._ip, port=self._port, unit_id=self._unit_id
             )
