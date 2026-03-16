@@ -204,7 +204,7 @@ class ArucoDetector:
             - rvec_m2c: 旋转向量 (3, 1)，Marker -> Camera
             - tvec_m2c: 平移向量 (3, 1)，Marker -> Camera（米）
             - R_m2c: 旋转矩阵 (3, 3)
-            - euler_m2c_xyz: XYZ 内旋欧拉角（度） [rx, ry, rz]
+            - euler_m2c_zyx: ZYX 内旋欧拉角（度） [rx, ry, rz]
             - reproj_err: 重投影误差（像素）
             - method: 方法标签（'IPPE_SQ' | 'ITER' | 'HOLD' 等）
             - marker_length: Marker 物理尺寸（米）
@@ -310,8 +310,8 @@ class ArucoDetector:
                     'reproj_err': reproj_err, 'status': 'OK', 'method': method,
                 }
 
-            # 计算 XYZ 欧拉角
-            euler_xyz = rotmat_to_euler(smooth_result['R_m2c'], order='XYZ')
+            # 计算 ZYX 欧拉角
+            euler_zyx = rotmat_to_euler(smooth_result['R_m2c'], order='ZYX')
 
             result[marker_id] = {
                 'raw_corners': raw_corners,
@@ -319,7 +319,7 @@ class ArucoDetector:
                 'rvec_m2c': smooth_result['rvec_m2c'],
                 'tvec_m2c': smooth_result['tvec_m2c'],
                 'R_m2c': smooth_result['R_m2c'],
-                'euler_m2c_xyz': euler_xyz,
+                'euler_m2c_zyx': euler_zyx,
                 'reproj_err': smooth_result['reproj_err'],
                 'method': smooth_result['method'],
                 'status': smooth_result['status'],

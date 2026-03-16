@@ -61,9 +61,9 @@ def parse_args():
     parser = argparse.ArgumentParser(description='在线目标位姿估计')
     parser.add_argument('--camera', type=str, default=None,
                         help='cameras.yaml 中的相机名称')
-    parser.add_argument('--hand-eye', type=str, default='Handeyecalib/hand_eye_result.txt',
+    parser.add_argument('--hand-eye', type=str, default='data/handeye/hand_eye_result.txt',
                         help='手眼标定结果文件（4x4 矩阵）')
-    parser.add_argument('--aruco-ref', type=str, default='aruco_pose_ref.txt',
+    parser.add_argument('--aruco-ref', type=str, default='data/aruco/aruco_pose_ref.txt',
                         help='参考 ArUco 位姿文件（不存在则按 r 键现场保存）')
     parser.add_argument('--target-marker', type=int, default=1,
                         help='用于估计的 ArUco Marker ID（默认 1）')
@@ -124,7 +124,7 @@ def main():
     T_aruco2cam_ref = None
     if os.path.isfile(args.aruco_ref):
         ref_pose = load_pose_file(args.aruco_ref)[-1]
-        T_aruco2cam_ref = pose_to_matrix(ref_pose, euler_order='XYZ')
+        T_aruco2cam_ref = pose_to_matrix(ref_pose)
         logger.info("参考位姿已加载: %s  t=[%.4f, %.4f, %.4f] m",
                     args.aruco_ref, *ref_pose[:3])
     else:
@@ -184,7 +184,7 @@ def main():
             estimated = None
             if T_aruco2cam_ref is not None and target_data is not None and robot_connected:
                 if tcp is not None:
-                    T_g2b_cur = pose_to_matrix(tcp, euler_order='XYZ')
+                    T_g2b_cur = pose_to_matrix(tcp)
                     T_aruco2cam_cur = _aruco_to_matrix(target_data)
                     T_g2b_ref = compute_new_tool_pose(
                         base_from_tool_old=T_g2b_cur,
@@ -192,7 +192,7 @@ def main():
                         tool_from_cam=T_c2g,
                         cam_from_target_new=T_aruco2cam_ref,
                     )
-                    estimated = matrix_to_pose(T_g2b_ref, euler_order='XYZ')
+                    estimated = matrix_to_pose(T_g2b_ref)
 
             if estimated:
                 _put(vis, "Target TCP:", y, (255, 200, 0))
@@ -235,7 +235,8 @@ def main():
                     logger.warning("未检测到 ID%d，无法保存参考", target_id)
                     continue
                 T_aruco2cam_ref = _aruco_to_matrix(target_data)
-                ref_pose_vec = matrix_to_pose(T_aruco2cam_ref, euler_order='XYZ')
+                ref_pose_vec = matrix_to_pose(T_aruco2cam_ref)
+                os.makedirs(os.path.dirname(args.aruco_ref) or '.', exist_ok=True)
                 save_pose_file(args.aruco_ref, np.array([ref_pose_vec]))
                 samples.clear()
                 logger.info("参考位姿已保存到 %s  t=[%.4f, %.4f, %.4f] m",

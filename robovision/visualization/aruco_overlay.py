@@ -58,7 +58,7 @@ def draw_aruco_result(
         corners = data['filtered_corners'].astype(int)
         rvec = data['rvec_m2c']
         tvec = data['tvec_m2c']
-        euler = data['euler_m2c_xyz']
+        euler = data['euler_m2c_zyx']
         reproj = data['reproj_err']
         method = data.get('method', '')
         marker_length = data.get('marker_length', 0.10)
@@ -90,7 +90,7 @@ def draw_aruco_result(
                     (20, info_y), FONT, FONT_SCALE_SMALL, (200, 200, 200), LINE_THICKNESS)
         cv2.putText(vis, f"[M->C] t(m): X:{t[0]:.4f} Y:{t[1]:.4f} Z:{t[2]:.4f}",
                     (20, info_y + 30), FONT, FONT_SCALE_SMALL, (255, 0, 0), LINE_THICKNESS)
-        cv2.putText(vis, f"[M->C] Euler(XYZ): {euler[0]:.1f} {euler[1]:.1f} {euler[2]:.1f} deg",
+        cv2.putText(vis, f"[M->C] Euler(ZYX): {euler[0]:.1f} {euler[1]:.1f} {euler[2]:.1f} deg",
                     (20, info_y + 60), FONT, FONT_SCALE_SMALL, (255, 0, 0), LINE_THICKNESS)
         info_y += 100
 

@@ -78,7 +78,7 @@ def parse_args():
                         help='机械臂驱动类型（覆盖 config/robot.yaml）')
     parser.add_argument('--image-folder', type=str, default=None,
                         help='Mech-Eye 离线图片文件夹路径（设置后以文件夹模式运行）')
-    parser.add_argument('--output-dir', type=str, default='.',
+    parser.add_argument('--output-dir', type=str, default='data/aruco',
                         help='输出目录（位姿文件和图片的根目录）')
     parser.add_argument('--no-kalman', action='store_true',
                         help='关闭角点卡尔曼滤波')
@@ -128,6 +128,7 @@ def main():
 
     # ——— 构建 IO 工具 ———
     out_dir = args.output_dir
+    os.makedirs(out_dir, exist_ok=True)
     pose_writers = {
         mid: PoseFileWriter(os.path.join(out_dir, fname))
         for mid, fname in marker_cfg.pose_files.items()
@@ -165,7 +166,7 @@ def main():
             if mid not in pose_writers:
                 continue
             t = data['tvec_m2c'].flatten()
-            e = data['euler_m2c_xyz']
+            e = data['euler_m2c_zyx']
             pose_writers[mid]._append = (mode_w == 'a')
             pose_writers[mid].open()
             pose_writers[mid].write([t[0], t[1], t[2], e[0], e[1], e[2]])
@@ -281,11 +282,11 @@ def main():
                 else:
                     for mid, data in aruco_result.items():
                         t = data['tvec_m2c'].flatten()
-                        e = data['euler_m2c_xyz']
+                        e = data['euler_m2c_zyx']
                         print(f"=== ID {mid} {data.get('marker_length',0.1)*100:.1f}cm | "
                               f"{data.get('method','')} reproj={data['reproj_err']:.2f}px")
                         print(f"  t(m): X={t[0]:.4f} Y={t[1]:.4f} Z={t[2]:.4f}")
-                        print(f"  Euler(XYZ°): {e[0]:.2f} {e[1]:.2f} {e[2]:.2f}")
+                        print(f"  Euler(ZYX°): {e[0]:.2f} {e[1]:.2f} {e[2]:.2f}")
                     if robot_pose:
                         print(f"=== TCP: X={robot_pose[0]:.4f} Y={robot_pose[1]:.4f} "
                               f"Z={robot_pose[2]:.4f} | rx={robot_pose[3]:.2f} "

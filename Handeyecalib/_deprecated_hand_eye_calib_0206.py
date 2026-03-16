@@ -23,8 +23,8 @@ import os
 """
 
 # ==================== 文件路径配置 ====================
-CAMERA_POSE_FILE = "board_to_cam.txt"   # 相机位姿文件 (米, 度)
-ROBOT_POSE_FILE = "robot_tcp.txt"        # 机器人位姿文件 (毫米, 度)
+CAMERA_POSE_FILE = "board_to_cam_0313.txt"   # 相机位姿文件 (米, 度)
+ROBOT_POSE_FILE = "robot_tcp_0313.txt"        # 机器人位姿文件 (米, 度)
 
 
 def load_pose_data(camera_file, robot_file):

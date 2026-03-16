@@ -129,9 +129,9 @@ def parse_args():
     parser.add_argument('--robot-driver', type=str, default=None,
                         choices=['jaka', 'modbus', 'crp'],
                         help='机械臂驱动类型（覆盖 config/robot.yaml）')
-    parser.add_argument('--board-output', type=str, default='Handeyecalib/board_to_cam.txt',
+    parser.add_argument('--board-output', type=str, default='data/handeye/board_to_cam.txt',
                         help='棋盘格位姿输出文件')
-    parser.add_argument('--robot-output', type=str, default='Handeyecalib/robot_tcp.txt',
+    parser.add_argument('--robot-output', type=str, default='data/handeye/robot_tcp.txt',
                         help='机械臂位姿输出文件')
     parser.add_argument('--dry-run', action='store_true',
                         help='只打印轨迹点，不实际运动')
@@ -199,6 +199,8 @@ def main():
     logger.info("Home 位姿: X=%.4f Y=%.4f Z=%.4f", *home_pose[:3])
 
     # 准备输出文件
+    os.makedirs(os.path.dirname(args.board_output), exist_ok=True)
+    os.makedirs(os.path.dirname(args.robot_output), exist_ok=True)
     board_writer = PoseFileWriter(args.board_output, append=False)
     robot_writer = PoseFileWriter(args.robot_output, append=False)
     board_writer.open()

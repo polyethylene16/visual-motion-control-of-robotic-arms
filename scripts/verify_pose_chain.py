@@ -48,16 +48,24 @@ logger = logging.getLogger(__name__)
 
 def parse_args():
     parser = argparse.ArgumentParser(description='离线全链路精度验证')
-    parser.add_argument('--aruco-file', type=str, default='aruco_pose_id0.txt',
-                        help='ArUco 位姿文件（米，XYZ内旋，默认 aruco_pose_id0.txt）')
-    parser.add_argument('--tcp-file', type=str, default='robot_tcp_id0.txt',
-                        help='机械臂 TCP 文件，与 aruco-file 行对行（默认 robot_tcp_id0.txt）')
+    parser.add_argument('--aruco-file', type=str, default='data/aruco/aruco_pose_id1.txt',
+                        help='ArUco 位姿文件（米，ZYX内旋）')
+    parser.add_argument('--tcp-file', type=str, default='data/aruco/robot_tcp_id1.txt',
+                        help='机械臂 TCP 文件，与 aruco-file 行对行')
     parser.add_argument('--hand-eye', type=str,
-                        default='Handeyecalib/hand_eye_result.txt',
+                        default='data/handeye/hand_eye_result.txt',
                         help='手眼标定结果文件（4x4 矩阵，cam2gripper）')
     parser.add_argument('--marker-id', type=int, default=0,
                         help='Marker ID，仅用于日志提示（默认 0）')
+    parser.add_argument('-v', '--verbose', action='store_true',
+                        help='打印每一对的详细误差')
     return parser.parse_args()
+
+
+def _fmt_pose(pose):
+    """格式化 (x,y,z,rx,ry,rz) 为对齐字符串"""
+    return (f"({pose[0]:8.4f},{pose[1]:8.4f},{pose[2]:8.4f}"
+            f" | {pose[3]:7.2f},{pose[4]:7.2f},{pose[5]:7.2f})")
 
 
 def main():
@@ -65,10 +73,10 @@ def main():
 
     # ——— 加载数据 ———
     logger.info("加载 ArUco 位姿: %s", args.aruco_file)
-    aruco_poses = load_pose_file(args.aruco_file)   # (N, 6)，米，XYZ内旋
+    aruco_poses = load_pose_file(args.aruco_file)   # (N, 6)，米，ZYX 欧拉角
 
     logger.info("加载 TCP 位姿:   %s", args.tcp_file)
-    tcp_poses = load_pose_file(args.tcp_file)        # (N, 6)，米，XYZ内旋
+    tcp_poses = load_pose_file(args.tcp_file)        # (N, 6)，米，ZYX 欧拉角
 
     if len(aruco_poses) != len(tcp_poses):
         logger.error(
@@ -94,7 +102,16 @@ def main():
     # ——— 全组合验证 ———
     trans_errors = []   # mm
     rot_errors = []     # deg
+    pair_indices = []    # (i, j) for each pair
 
+    # 逐点误差累加器
+    point_t_errors = [[] for _ in range(N)]  # point_t_errors[k] = list of t_err involving k
+    point_r_errors = [[] for _ in range(N)]
+
+    # 逐点预测 TCP 累加器（用 i 预测 j 时，记录 j 的预测值）
+    point_preds = [[] for _ in range(N)]  # point_preds[k] = list of predicted (x,y,z) in m
+
+    pair_idx = 0
     for i in range(N):
         T_tcp_i = pose_to_matrix(tcp_poses[i])
         T_arc_i = pose_to_matrix(aruco_poses[i])
@@ -103,21 +120,72 @@ def main():
             T_arc_j = pose_to_matrix(aruco_poses[j])
             T_tcp_j_actual = pose_to_matrix(tcp_poses[j])
 
+            # i -> j
             T_tcp_j_pred = compute_new_tool_pose(
                 base_from_tool_old=T_tcp_i,
                 cam_from_target_old=T_arc_i,
                 tool_from_cam=T_tool_cam_m,
                 cam_from_target_new=T_arc_j,
             )
+            # j -> i
+            T_tcp_i_pred = compute_new_tool_pose(
+                base_from_tool_old=T_tcp_j_actual,
+                cam_from_target_old=T_arc_j,
+                tool_from_cam=T_tool_cam_m,
+                cam_from_target_new=T_arc_i,
+            )
 
             t_err = np.linalg.norm(T_tcp_j_pred[:3, 3] - T_tcp_j_actual[:3, 3]) * 1000.0
             r_err = rotation_angle_deg(T_tcp_j_pred[:3, :3], T_tcp_j_actual[:3, :3])
             trans_errors.append(t_err)
             rot_errors.append(r_err)
+            pair_indices.append((i, j))
+
+            # 累加到两端点
+            point_t_errors[i].append(t_err)
+            point_t_errors[j].append(t_err)
+            point_r_errors[i].append(r_err)
+            point_r_errors[j].append(r_err)
+
+            # 记录预测值（位置 + 欧拉角）
+            point_preds[i].append(matrix_to_pose(T_tcp_i_pred))
+            point_preds[j].append(matrix_to_pose(T_tcp_j_pred))
+
+            if args.verbose:
+                pair_idx += 1
+                pred_j = matrix_to_pose(T_tcp_j_pred)
+                actual_j = tcp_poses[j]
+                print(f"[{pair_idx:03d}] ({i}->{j})  t_err={t_err:.3f}mm  r_err={r_err:.4f}°")
+                print(f"       真值  ={_fmt_pose(actual_j)}")
+                print(f"       预测  ={_fmt_pose(pred_j)}")
 
     trans_errors = np.array(trans_errors)
     rot_errors = np.array(rot_errors)
     n_pairs = len(trans_errors)
+
+    if args.verbose:
+        print()
+
+    # ——— 逐点平均误差 + 真值 vs 预测均值 ———
+    point_t_means = np.array([np.mean(e) for e in point_t_errors])
+    point_r_means = np.array([np.mean(e) for e in point_r_errors])
+    worst_idx = int(np.argmax(point_t_means))
+
+    print("【逐点平均误差】")
+    for k in range(N):
+        marker = "  ***" if k == worst_idx else ""
+        actual_k = tcp_poses[k]  # 真值 (x,y,z,rx,ry,rz)
+        pred_arr = np.array(point_preds[k])  # (n_pairs, 6)
+        pred_mean = pred_arr.mean(axis=0)
+        t_diff_mm = (pred_mean[:3] - actual_k[:3]) * 1000.0
+        r_diff_deg = pred_mean[3:] - actual_k[3:]
+        print(f"  #{k}:  t_mean={point_t_means[k]:.3f}mm  r_mean={point_r_means[k]:.4f}°  "
+              f"(参与 {len(point_t_errors[k])} 对){marker}")
+        print(f"       真值  ={_fmt_pose(actual_k)}")
+        print(f"       预测  ={_fmt_pose(pred_mean)}"
+              f"  Δ=({t_diff_mm[0]:+6.2f},{t_diff_mm[1]:+6.2f},{t_diff_mm[2]:+6.2f})mm"
+              f" ({r_diff_deg[0]:+5.2f},{r_diff_deg[1]:+5.2f},{r_diff_deg[2]:+5.2f})°")
+    print()
 
     # ——— 输出统计 ———
     lines = [

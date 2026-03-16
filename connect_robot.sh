@@ -3,7 +3,7 @@
 # 机械臂 IP: 192.168.1.106  本机 eth1 IP: 192.168.1.105
 
 ROBOT_IP="192.168.1.106"
-ETH_IFACE="eth1"
+ETH_IFACE="eth0"
 LOCAL_IP="192.168.1.105/24"
 
 sudo ip link set "$ETH_IFACE" up

@@ -48,9 +48,9 @@ class HandEyeResult:
     refined: bool = False
 
     @property
-    def euler_xyz_deg(self) -> np.ndarray:
-        """旋转矩阵转 XYZ 内旋欧拉角（度）。"""
-        return rotmat_to_euler(self.R_cam2gripper, order='XYZ')
+    def euler_zyx_deg(self) -> np.ndarray:
+        """旋转矩阵转 ZYX 内旋欧拉角（度）。"""
+        return rotmat_to_euler(self.R_cam2gripper, order='ZYX')
 
     @property
     def translation_mm(self) -> np.ndarray:
@@ -642,7 +642,7 @@ def save_hand_eye_result(path: str, result: HandEyeResult) -> None:
 def print_results(result: HandEyeResult, target_positions: Optional[np.ndarray] = None) -> None:
     """输出手眼标定结果到日志。"""
     t = result.translation_mm
-    euler = result.euler_xyz_deg
+    euler = result.euler_zyx_deg
     p = result.mean_pos
     s = result.std_pos
     lines = [
@@ -659,7 +659,7 @@ def print_results(result: HandEyeResult, target_positions: Optional[np.ndarray] 
         f"  Z: {t[2]:>10.2f} mm",
         f"  总距离: {np.linalg.norm(t):>7.2f} mm",
         "",
-        "【欧拉角 (XYZ内旋)】",
+        "【欧拉角 (ZYX内旋)】",
         f"  Rx: {euler[0]:>10.2f} 度",
         f"  Ry: {euler[1]:>10.2f} 度",
         f"  Rz: {euler[2]:>10.2f} 度",

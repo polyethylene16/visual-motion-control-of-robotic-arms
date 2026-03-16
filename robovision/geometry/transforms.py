@@ -7,8 +7,8 @@
 - verification_hkws_cam_0225.py: pose_to_matrix(), matrix_to_pose()
 
 坐标约定（euler_order 参数）：
+- 'ZYX': scipy ZYX intrinsic → R = Rz @ Ry @ Rx（默认，JAKA SDK / 手眼标定 / ArUco 均用此约定）
 - 'XYZ': scipy XYZ intrinsic → R = Rx @ Ry @ Rz
-- 'ZYX': scipy ZYX intrinsic → R = Rz @ Ry @ Rx（JAKA SDK 和手眼标定数据均用此约定）
 """
 
 import math
@@ -22,7 +22,7 @@ from scipy.spatial.transform import Rotation
 # 欧拉角 <-> 旋转矩阵
 # ============================================================
 
-def euler_to_rotmat(rx: float, ry: float, rz: float, order: str = 'XYZ') -> np.ndarray:
+def euler_to_rotmat(rx: float, ry: float, rz: float, order: str = 'ZYX') -> np.ndarray:
     """
     欧拉角转旋转矩阵。
 
@@ -41,7 +41,7 @@ def euler_to_rotmat(rx: float, ry: float, rz: float, order: str = 'XYZ') -> np.n
         raise ValueError(f"不支持的欧拉角顺序: {order}，支持 'XYZ' 或 'ZYX'")
 
 
-def rotmat_to_euler(R: np.ndarray, order: str = 'XYZ') -> np.ndarray:
+def rotmat_to_euler(R: np.ndarray, order: str = 'ZYX') -> np.ndarray:
     """
     旋转矩阵转欧拉角。
 
@@ -66,7 +66,7 @@ def rotmat_to_euler(R: np.ndarray, order: str = 'XYZ') -> np.ndarray:
 # 位姿向量 <-> 齐次变换矩阵
 # ============================================================
 
-def pose_to_matrix(pose: Union[list, np.ndarray], euler_order: str = 'XYZ') -> np.ndarray:
+def pose_to_matrix(pose: Union[list, np.ndarray], euler_order: str = 'ZYX') -> np.ndarray:
     """
     位姿向量转 4x4 齐次变换矩阵。
 
@@ -84,7 +84,7 @@ def pose_to_matrix(pose: Union[list, np.ndarray], euler_order: str = 'XYZ') -> n
     return T
 
 
-def matrix_to_pose(T: np.ndarray, euler_order: str = 'XYZ') -> list:
+def matrix_to_pose(T: np.ndarray, euler_order: str = 'ZYX') -> list:
     """
     4x4 齐次变换矩阵转位姿向量。
 
