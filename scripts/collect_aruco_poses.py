@@ -283,13 +283,13 @@ def main():
                     for mid, data in aruco_result.items():
                         t = data['tvec_m2c'].flatten()
                         e = data['euler_m2c_zyx']
-                        print(f"=== ID {mid} {data.get('marker_length',0.1)*100:.1f}cm | "
+                        print(f"=== ID {mid} {data.get('marker_length',100.0)/10:.1f}cm | "
                               f"{data.get('method','')} reproj={data['reproj_err']:.2f}px")
-                        print(f"  t(m): X={t[0]:.4f} Y={t[1]:.4f} Z={t[2]:.4f}")
+                        print(f"  t(mm): X={t[0]:.2f} Y={t[1]:.2f} Z={t[2]:.2f}")
                         print(f"  Euler(ZYX°): {e[0]:.2f} {e[1]:.2f} {e[2]:.2f}")
                     if robot_pose:
-                        print(f"=== TCP: X={robot_pose[0]:.4f} Y={robot_pose[1]:.4f} "
-                              f"Z={robot_pose[2]:.4f} | rx={robot_pose[3]:.2f} "
+                        print(f"=== TCP: X={robot_pose[0]:.2f} Y={robot_pose[1]:.2f} "
+                              f"Z={robot_pose[2]:.2f} | rx={robot_pose[3]:.2f} "
                               f"ry={robot_pose[4]:.2f} rz={robot_pose[5]:.2f}")
     finally:
         cv2.destroyAllWindows()

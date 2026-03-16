@@ -69,7 +69,7 @@ class ArucoDetector:
     ):
         self._intrinsics = intrinsics
         self._valid_ids = set(valid_ids) if valid_ids is not None else {0, 1, 2}
-        self._marker_sizes = marker_sizes or {0: 0.10, 1: 0.015, 2: 0.04}
+        self._marker_sizes = marker_sizes or {0: 100.0, 1: 15.0, 2: 40.0}
         self._use_kalman = use_kalman
         self._use_smoother = True
         self._lost_threshold = lost_threshold
@@ -202,12 +202,12 @@ class ArucoDetector:
             - raw_corners: 原始检测角点 (4, 2)（全分辨率坐标）
             - filtered_corners: 滤波 + 亚像素精化角点 (4, 2)
             - rvec_m2c: 旋转向量 (3, 1)，Marker -> Camera
-            - tvec_m2c: 平移向量 (3, 1)，Marker -> Camera（米）
+            - tvec_m2c: 平移向量 (3, 1)，Marker -> Camera（毫米）
             - R_m2c: 旋转矩阵 (3, 3)
             - euler_m2c_zyx: ZYX 内旋欧拉角（度） [rx, ry, rz]
             - reproj_err: 重投影误差（像素）
             - method: 方法标签（'IPPE_SQ' | 'ITER' | 'HOLD' 等）
-            - marker_length: Marker 物理尺寸（米）
+            - marker_length: Marker 物理尺寸（毫米）
         """
         K = self._intrinsics.camera_matrix
         dist = self._intrinsics.dist_coeffs
@@ -266,7 +266,7 @@ class ArucoDetector:
                 raw_corners = raw_corners_small
             detected_ids.append(marker_id)
 
-            marker_length = self._marker_sizes.get(marker_id, 0.10)
+            marker_length = self._marker_sizes.get(marker_id, 100.0)
             obj_pts = self._build_obj_pts(marker_length)
 
             # 角点卡尔曼滤波

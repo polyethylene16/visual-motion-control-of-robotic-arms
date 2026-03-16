@@ -49,9 +49,9 @@ logger = logging.getLogger(__name__)
 def parse_args():
     parser = argparse.ArgumentParser(description='离线全链路精度验证')
     parser.add_argument('--aruco-file', type=str, default='data/aruco/aruco_pose_id1.txt',
-                        help='ArUco 位姿文件（米，ZYX内旋）')
+                        help='ArUco 位姿文件（毫米，ZYX内旋）')
     parser.add_argument('--tcp-file', type=str, default='data/aruco/robot_tcp_id1.txt',
-                        help='机械臂 TCP 文件，与 aruco-file 行对行')
+                        help='机械臂 TCP 文件，与 aruco-file 行对行（毫米）')
     parser.add_argument('--hand-eye', type=str,
                         default='data/handeye/hand_eye_result.txt',
                         help='手眼标定结果文件（4x4 矩阵，cam2gripper）')
@@ -73,10 +73,10 @@ def main():
 
     # ——— 加载数据 ———
     logger.info("加载 ArUco 位姿: %s", args.aruco_file)
-    aruco_poses = load_pose_file(args.aruco_file)   # (N, 6)，米，ZYX 欧拉角
+    aruco_poses = load_pose_file(args.aruco_file)   # (N, 6)，mm，ZYX 欧拉角
 
     logger.info("加载 TCP 位姿:   %s", args.tcp_file)
-    tcp_poses = load_pose_file(args.tcp_file)        # (N, 6)，米，ZYX 欧拉角
+    tcp_poses = load_pose_file(args.tcp_file)        # (N, 6)，mm，ZYX 欧拉角
 
     if len(aruco_poses) != len(tcp_poses):
         logger.error(
@@ -92,10 +92,7 @@ def main():
 
     logger.info("加载手眼标定: %s", args.hand_eye)
     T_tool_cam = load_hand_eye_result(args.hand_eye)  # cam2gripper (tool_from_cam)
-    # hand_eye_result.txt 存储 cam2gripper，即 T_tool_cam
-    # 注意：t_cam2gripper 单位为毫米，需换算为米以匹配 TCP 单位
-    T_tool_cam_m = T_tool_cam.copy()
-    T_tool_cam_m[:3, 3] /= 1000.0  # mm -> m
+    # hand_eye_result.txt 存储 cam2gripper，即 T_tool_cam，单位 mm
 
     logger.info("数据量：%d 组，将生成 %d 对全组合", N, N * (N - 1) // 2)
 
@@ -124,18 +121,18 @@ def main():
             T_tcp_j_pred = compute_new_tool_pose(
                 base_from_tool_old=T_tcp_i,
                 cam_from_target_old=T_arc_i,
-                tool_from_cam=T_tool_cam_m,
+                tool_from_cam=T_tool_cam,
                 cam_from_target_new=T_arc_j,
             )
             # j -> i
             T_tcp_i_pred = compute_new_tool_pose(
                 base_from_tool_old=T_tcp_j_actual,
                 cam_from_target_old=T_arc_j,
-                tool_from_cam=T_tool_cam_m,
+                tool_from_cam=T_tool_cam,
                 cam_from_target_new=T_arc_i,
             )
 
-            t_err = np.linalg.norm(T_tcp_j_pred[:3, 3] - T_tcp_j_actual[:3, 3]) * 1000.0
+            t_err = np.linalg.norm(T_tcp_j_pred[:3, 3] - T_tcp_j_actual[:3, 3])
             r_err = rotation_angle_deg(T_tcp_j_pred[:3, :3], T_tcp_j_actual[:3, :3])
             trans_errors.append(t_err)
             rot_errors.append(r_err)
@@ -177,7 +174,7 @@ def main():
         actual_k = tcp_poses[k]  # 真值 (x,y,z,rx,ry,rz)
         pred_arr = np.array(point_preds[k])  # (n_pairs, 6)
         pred_mean = pred_arr.mean(axis=0)
-        t_diff_mm = (pred_mean[:3] - actual_k[:3]) * 1000.0
+        t_diff_mm = pred_mean[:3] - actual_k[:3]
         r_diff_deg = pred_mean[3:] - actual_k[3:]
         print(f"  #{k}:  t_mean={point_t_means[k]:.3f}mm  r_mean={point_r_means[k]:.4f}°  "
               f"(参与 {len(point_t_errors[k])} 对){marker}")

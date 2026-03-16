@@ -42,9 +42,9 @@ logger = logging.getLogger(__name__)
 def parse_args():
     parser = argparse.ArgumentParser(description='手眼标定计算')
     parser.add_argument('--board', type=str, default='data/handeye/board_to_cam.txt',
-                        help='棋盘格位姿文件（board2cam，单位：米）')
+                        help='棋盘格位姿文件（board2cam，单位：毫米）')
     parser.add_argument('--robot', type=str, default='data/handeye/robot_tcp.txt',
-                        help='机械臂位姿文件（end2base，单位：米）')
+                        help='机械臂位姿文件（end2base，单位：毫米）')
     parser.add_argument('--output', type=str, default='data/handeye/hand_eye_result.txt',
                         help='输出结果文件（4x4 矩阵）')
     parser.add_argument('--no-save', action='store_true', help='仅计算，不保存结果')

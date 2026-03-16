@@ -85,7 +85,7 @@ def _prepare_input_lists(
     将原始位姿数据转换为 OpenCV calibrateHandEye 所需的旋转矩阵/平移向量列表。
 
     Args:
-        cam_data: board2cam 数据，每项 [tx(m), ty(m), tz(m), rx, ry, rz(度)]
+        cam_data: board2cam 数据，每项 [tx(mm), ty(mm), tz(mm), rx, ry, rz(度)]
         robot_data: end2base 数据，同上
 
     Returns:
@@ -95,12 +95,12 @@ def _prepare_input_lists(
     R_t2c_list, t_t2c_list = [], []
 
     for cam, robot in zip(cam_data, robot_data):
-        t_cam = np.array([[cam[0] * 1000], [cam[1] * 1000], [cam[2] * 1000]])
+        t_cam = np.array([[cam[0]], [cam[1]], [cam[2]]])
         R_cam = euler_to_rotmat(cam[3], cam[4], cam[5], order='ZYX')
         R_t2c_list.append(R_cam)
         t_t2c_list.append(t_cam)
 
-        t_robot = np.array([[robot[0] * 1000], [robot[1] * 1000], [robot[2] * 1000]])
+        t_robot = np.array([[robot[0]], [robot[1]], [robot[2]]])
         R_robot = euler_to_rotmat(robot[3], robot[4], robot[5], order='ZYX')
         R_g2b_list.append(R_robot)
         t_g2b_list.append(t_robot)
@@ -126,10 +126,10 @@ def hand_eye_calibration(
     手眼标定主函数（Eye-in-Hand 配置）。
 
     Args:
-        cam_data: 相机数据列表，每项 [tx(m), ty(m), tz(m), rx(°), ry(°), rz(°)]
-                  含义：board2cam，平移单位米，ZYX 内旋欧拉角（度），即 R = Rz(rz)@Ry(ry)@Rx(rx)
-        robot_data: 机器人数据列表，每项 [tx(m), ty(m), tz(m), rx(°), ry(°), rz(°)]
-                    含义：end2base，平移单位米（由 JAKARobot.get_tcp_pose() 写入），ZYX 内旋欧拉角（度，JAKA SDK 格式，R=Rz@Ry@Rx）
+        cam_data: 相机数据列表，每项 [tx(mm), ty(mm), tz(mm), rx(°), ry(°), rz(°)]
+                  含义：board2cam，平移单位毫米，ZYX 内旋欧拉角（度），即 R = Rz(rz)@Ry(ry)@Rx(rx)
+        robot_data: 机器人数据列表，每项 [tx(mm), ty(mm), tz(mm), rx(°), ry(°), rz(°)]
+                    含义：end2base，平移单位毫米（由 JAKARobot.get_tcp_pose() 写入），ZYX 内旋欧拉角（度，JAKA SDK 格式，R=Rz@Ry@Rx）
         method: OpenCV 手眼标定方法，默认 TSAI
 
     Returns:

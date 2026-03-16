@@ -3,7 +3,7 @@ JAKA 机械臂接口 | JAKA Robot Interface
 
 封装 jkrc SDK，提供：
 - 连接 / 断开管理（支持 with 语句）
-- 获取 TCP 位姿（单位转换：mm -> m，rad -> deg）
+- 获取 TCP 位姿（mm, deg）
 - 欧拉角约定：ZYX 内旋 / RPY（与 JAKA 控制器一致）
 """
 
@@ -97,8 +97,8 @@ class JAKARobot(RobotBase):
         获取当前 TCP 位姿。
 
         Returns:
-            (x_m, y_m, z_m, rx_deg, ry_deg, rz_deg) 或 None（失败时）
-            单位：米、度，ZYX 内旋欧拉角（RPY）
+            (x_mm, y_mm, z_mm, rx_deg, ry_deg, rz_deg) 或 None（失败时）
+            单位：毫米、度，ZYX 内旋欧拉角（RPY）
         """
         if not self._connected or self._robot is None:
             return None
@@ -106,9 +106,9 @@ class JAKARobot(RobotBase):
             ret = self._robot.get_tcp_position()
             if ret[0] == 0:
                 tcp = ret[1]
-                x = tcp[0] / 1000.0
-                y = tcp[1] / 1000.0
-                z = tcp[2] / 1000.0
+                x = tcp[0]
+                y = tcp[1]
+                z = tcp[2]
                 rx = np.degrees(tcp[3])
                 ry = np.degrees(tcp[4])
                 rz = np.degrees(tcp[5])

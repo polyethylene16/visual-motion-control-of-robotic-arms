@@ -39,13 +39,13 @@ def parse_args():
     parser = argparse.ArgumentParser(
         description='ArUco 运动一致性验证（自动分段，C(N,2) 全配对）')
     parser.add_argument('--aruco-file', type=str, default='data/aruco/aruco_pose_id1.txt',
-                        help='ArUco 位姿文件（米，度）')
+                        help='ArUco 位姿文件（毫米，度）')
     parser.add_argument('--tcp-file', type=str, default='data/aruco/robot_tcp_id1.txt',
-                        help='机械臂 TCP 文件，与 aruco-file 行对行')
+                        help='机械臂 TCP 文件，与 aruco-file 行对行（毫米）')
     parser.add_argument('--angle-tol', type=float, default=0.05,
                         help='角度变化容差（度，默认 0.05），相邻帧角度差 < 此值视为纯平移')
-    parser.add_argument('--pos-tol', type=float, default=0.0005,
-                        help='位置变化容差（米，默认 0.0005），相邻帧位移 < 此值视为纯旋转')
+    parser.add_argument('--pos-tol', type=float, default=0.5,
+                        help='位置变化容差（毫米，默认 0.5），相邻帧位移 < 此值视为纯旋转')
     parser.add_argument('--marker-id', type=int, default=0,
                         help='Marker ID，仅用于日志提示（默认 0）')
     parser.add_argument('--verbose', '-v', action='store_true',
@@ -166,14 +166,14 @@ def verify_translation(tcp_poses, aruco_poses, indices, verbose=False):
             abs_err = abs(d_cam - d_tool)
             rel_err = abs_err / d_tool if d_tool > 1e-12 else float('nan')
 
-            abs_errs_mm.append(abs_err * 1000)
+            abs_errs_mm.append(abs_err)
             rel_errs.append(rel_err)
             cam_rel_rot_deg.append(rot_deg)
 
             if verbose:
                 print(f"  [{idx:03d}] ({i_g}->{j_g})"
-                      f"  d_tool={d_tool * 1000:.3f}mm  d_cam={d_cam * 1000:.3f}mm"
-                      f"  err={abs_err * 1000:.3f}mm  rel={rel_err * 100:.2f}%"
+                      f"  d_tool={d_tool:.3f}mm  d_cam={d_cam:.3f}mm"
+                      f"  err={abs_err:.3f}mm  rel={rel_err * 100:.2f}%"
                       f"  cam_rot={rot_deg:.4f}")
 
     abs_errs_mm = np.array(abs_errs_mm)
@@ -216,7 +216,7 @@ def verify_rotation(tcp_poses, aruco_poses, indices, verbose=False):
     # 位置漂移 sanity check
     tool_pos = np.array([T[:3, 3] for T in T_tool])
     drift = np.linalg.norm(tool_pos - tool_pos[0], axis=1)
-    max_drift_mm = drift.max() * 1000
+    max_drift_mm = drift.max()
 
     abs_err_theta = []
 

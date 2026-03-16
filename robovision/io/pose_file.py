@@ -25,7 +25,7 @@ class PoseFileWriter:
         precision: 小数位数
     """
 
-    def __init__(self, path: str, append: bool = True, precision: int = 6):
+    def __init__(self, path: str, append: bool = True, precision: int = 3):
         self._path = path
         self._append = append
         self._precision = precision
@@ -98,7 +98,7 @@ def load_pose_file(path: str, skip_empty: bool = True) -> np.ndarray:
     return np.array(poses, dtype=np.float64)
 
 
-def save_pose_file(path: str, poses: np.ndarray, precision: int = 6) -> None:
+def save_pose_file(path: str, poses: np.ndarray, precision: int = 3) -> None:
     """
     保存位姿数据到 CSV 文件。
 

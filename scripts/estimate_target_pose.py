@@ -93,7 +93,7 @@ def _print_summary(samples):
     arr = np.array(samples)  # (N, 6)
     mean = arr.mean(axis=0)
     std = arr.std(axis=0)
-    pos_std_mm = float(np.linalg.norm(std[:3])) * 1000
+    pos_std_mm = float(np.linalg.norm(std[:3]))
     print("\n========== 目标 TCP 估算汇总 ==========")
     print(f"采样次数: {len(arr)}")
     print(f"均值:   X={mean[0]:.4f}  Y={mean[1]:.4f}  Z={mean[2]:.4f}"
@@ -125,7 +125,7 @@ def main():
     if os.path.isfile(args.aruco_ref):
         ref_pose = load_pose_file(args.aruco_ref)[-1]
         T_aruco2cam_ref = pose_to_matrix(ref_pose)
-        logger.info("参考位姿已加载: %s  t=[%.4f, %.4f, %.4f] m",
+        logger.info("参考位姿已加载: %s  t=[%.2f, %.2f, %.2f] mm",
                     args.aruco_ref, *ref_pose[:3])
     else:
         logger.info("参考位姿文件不存在，将机械臂移到参考位置后按 r 键保存")
@@ -207,7 +207,7 @@ def main():
                 y += 35
                 if samples:
                     arr = np.array(samples)
-                    std_mm = float(np.linalg.norm(arr[:, :3].std(axis=0))) * 1000
+                    std_mm = float(np.linalg.norm(arr[:, :3].std(axis=0)))
                     _put(vis, f"  一致性(std): {std_mm:.2f} mm  [n={len(samples)}]",
                          y, (180, 180, 180))
                     y += 28
@@ -239,7 +239,7 @@ def main():
                 os.makedirs(os.path.dirname(args.aruco_ref) or '.', exist_ok=True)
                 save_pose_file(args.aruco_ref, np.array([ref_pose_vec]))
                 samples.clear()
-                logger.info("参考位姿已保存到 %s  t=[%.4f, %.4f, %.4f] m",
+                logger.info("参考位姿已保存到 %s  t=[%.2f, %.2f, %.2f] mm",
                             args.aruco_ref, *ref_pose_vec[:3])
 
             elif key == ord('s'):

@@ -3,7 +3,7 @@ CRP 机械臂接口 | CRP Robot Interface (CrobotpOS SDK)
 
 封装 crp_robot SDK，提供与 RobotBase 统一的接口：
 - 连接 / 断开管理（支持 with 语句）
-- 获取 TCP 位姿（单位转换：mm -> m）
+- 获取 TCP 位姿（mm, deg）
 - 欧拉角约定：ZYX 内旋 / RPY
 """
 
@@ -95,15 +95,15 @@ class CRPRobot(RobotBase):
         获取当前 TCP 位姿。
 
         Returns:
-            (x_m, y_m, z_m, rx_deg, ry_deg, rz_deg) 或 None（失败时）
-            单位：米、度，ZYX 内旋欧拉角（RPY）
+            (x_mm, y_mm, z_mm, rx_deg, ry_deg, rz_deg) 或 None（失败时）
+            单位：毫米、度，ZYX 内旋欧拉角（RPY）
         """
         if not self._connected or self._robot is None:
             return None
         try:
             pos = self._robot.get_position()
             return (
-                pos.x / 1000.0, pos.y / 1000.0, pos.z / 1000.0,
+                pos.x, pos.y, pos.z,
                 pos.Rx, pos.Ry, pos.Rz,
             )
         except Exception as e:

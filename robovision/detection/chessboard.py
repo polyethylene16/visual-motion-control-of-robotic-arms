@@ -30,7 +30,7 @@ class ChessboardDetector:
     Args:
         intrinsics: 相机内参
         pattern_size: (cols, rows) 内角点数量，如 (11, 8)
-        square_size: 每格物理尺寸（米），如 0.015
+        square_size: 每格物理尺寸（毫米），如 25.0
         subpix_win: 亚像素精化窗口大小
         subpix_max_iter: 亚像素精化最大迭代次数
     """
@@ -39,7 +39,7 @@ class ChessboardDetector:
         self,
         intrinsics: CameraIntrinsics,
         pattern_size: Tuple[int, int] = (11, 8),
-        square_size: float = 0.015,
+        square_size: float = 25.0,
         subpix_win: int = 11,
         subpix_max_iter: int = 30,
         detect_scale: float = 1.0,

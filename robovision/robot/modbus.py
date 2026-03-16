@@ -4,7 +4,7 @@ Modbus TCP 机械臂接口 | Modbus Robot Interface
 通过 Modbus TCP 协议控制机械臂，封装 robot_driver 中的 RobotInterface。
 - 通信：pymodbus 库，无需专有 SDK
 - 原始单位：mm + deg，ZYX 内旋欧拉角（RPY）
-- get_tcp_pose() 输出格式与 JAKARobot 完全一致：(m, m, m, deg, deg, deg)
+- get_tcp_pose() 输出格式与 JAKARobot 完全一致：(mm, mm, mm, deg, deg, deg)
 """
 
 import logging
@@ -78,8 +78,8 @@ class ModbusRobot(RobotBase):
         获取当前 TCP 位姿。
 
         Returns:
-            (x_m, y_m, z_m, rx_deg, ry_deg, rz_deg) 或 None（失败时）
-            单位：米、度，ZYX 内旋欧拉角（RPY）
+            (x_mm, y_mm, z_mm, rx_deg, ry_deg, rz_deg) 或 None（失败时）
+            单位：毫米、度，ZYX 内旋欧拉角（RPY）
         """
         if not self._connected or self._driver is None:
             return None
@@ -88,7 +88,7 @@ class ModbusRobot(RobotBase):
             if pose is None:
                 return None
             return (
-                pose.x / 1000.0, pose.y / 1000.0, pose.z / 1000.0,
+                pose.x, pose.y, pose.z,
                 pose.rx, pose.ry, pose.rz,
             )
         except Exception as e:

@@ -61,7 +61,7 @@ def draw_aruco_result(
         euler = data['euler_m2c_zyx']
         reproj = data['reproj_err']
         method = data.get('method', '')
-        marker_length = data.get('marker_length', 0.10)
+        marker_length = data.get('marker_length', 100.0)
 
         # 颜色：HOLD=红，WARN=橙，正常=青
         if 'HOLD' in method:
@@ -80,7 +80,7 @@ def draw_aruco_result(
                         (0, 200, 0), 2)
 
         center = (int(np.mean(corners[:, 0])), int(np.mean(corners[:, 1])))
-        size_cm = marker_length * 100
+        size_cm = marker_length / 10
         cv2.putText(vis, f"ID:{marker_id}({size_cm:.1f}cm)", (center[0] - 40, center[1]),
                     FONT, FONT_SCALE_MID, box_color, LINE_THICKNESS)
         cv2.drawFrameAxes(vis, K, dist, rvec, tvec, marker_length / 2, LINE_THICKNESS)
@@ -88,7 +88,7 @@ def draw_aruco_result(
         t = tvec.flatten()
         cv2.putText(vis, f"[ArUco ID{marker_id} {size_cm:.1f}cm] {method} reproj={reproj:.2f}px",
                     (20, info_y), FONT, FONT_SCALE_SMALL, (200, 200, 200), LINE_THICKNESS)
-        cv2.putText(vis, f"[M->C] t(m): X:{t[0]:.4f} Y:{t[1]:.4f} Z:{t[2]:.4f}",
+        cv2.putText(vis, f"[M->C] t(mm): X:{t[0]:.2f} Y:{t[1]:.2f} Z:{t[2]:.2f}",
                     (20, info_y + 30), FONT, FONT_SCALE_SMALL, (255, 0, 0), LINE_THICKNESS)
         cv2.putText(vis, f"[M->C] Euler(ZYX): {euler[0]:.1f} {euler[1]:.1f} {euler[2]:.1f} deg",
                     (20, info_y + 60), FONT, FONT_SCALE_SMALL, (255, 0, 0), LINE_THICKNESS)
@@ -96,7 +96,7 @@ def draw_aruco_result(
 
     # 机械臂位姿信息
     if robot_pose is not None:
-        cv2.putText(vis, f"[TCP] t(m): X:{robot_pose[0]:.4f} Y:{robot_pose[1]:.4f} Z:{robot_pose[2]:.4f}",
+        cv2.putText(vis, f"[TCP] t(mm): X:{robot_pose[0]:.2f} Y:{robot_pose[1]:.2f} Z:{robot_pose[2]:.2f}",
                     (20, info_y), FONT, FONT_SCALE_SMALL, (0, 255, 255), LINE_THICKNESS)
         cv2.putText(vis, f"[TCP] Euler(XYZ): {robot_pose[3]:.1f} {robot_pose[4]:.1f} {robot_pose[5]:.1f} deg",
                     (20, info_y + 30), FONT, FONT_SCALE_SMALL, (0, 255, 255), LINE_THICKNESS)

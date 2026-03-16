@@ -48,8 +48,8 @@ class MarkerPoseSmoother:
         reproj_max_px: 重投影误差拒绝阈值（像素）
         angle_warn_deg: 角度跳变警告阈值（度）
         angle_max_deg: 角度跳变拒绝阈值（度）
-        trans_warn_m: 平移跳变警告阈值（米）
-        trans_max_m: 平移跳变拒绝阈值（米）
+        trans_warn_mm: 平移跳变警告阈值（毫米）
+        trans_max_mm: 平移跳变拒绝阈值（毫米）
         motion_thresh_mult: 运动状态下阈值放大倍数
         anomaly_confirm: 连续异常帧数触发 HOLD
     """
@@ -61,13 +61,13 @@ class MarkerPoseSmoother:
         trans_alpha_normal: float = 0.40,
         trans_alpha_cautious: float = 0.15,
         velocity_window: int = 5,
-        motion_threshold: float = 0.005,
+        motion_threshold: float = 5.0,
         reproj_warn_px: float = 8.0,
         reproj_max_px: float = 20.0,
         angle_warn_deg: float = 15.0,
         angle_max_deg: float = 40.0,
-        trans_warn_m: float = 0.03,
-        trans_max_m: float = 0.12,
+        trans_warn_mm: float = 30.0,
+        trans_max_mm: float = 120.0,
         motion_thresh_mult: float = 2.0,
         anomaly_confirm: int = 3,
     ):
@@ -82,8 +82,8 @@ class MarkerPoseSmoother:
         self._reproj_max = reproj_max_px
         self._ang_warn = angle_warn_deg
         self._ang_max = angle_max_deg
-        self._trans_warn = trans_warn_m
-        self._trans_max = trans_max_m
+        self._trans_warn = trans_warn_mm
+        self._trans_max = trans_max_mm
         self._motion_mult = motion_thresh_mult
         self._anomaly_confirm = anomaly_confirm
 
@@ -166,10 +166,10 @@ class MarkerPoseSmoother:
 
             if trans_jump > self._trans_max * mult:
                 anomaly_level = 'REJECT'
-                reject_reasons.append(f"trans={trans_jump*1000:.0f}mm")
+                reject_reasons.append(f"trans={trans_jump:.0f}mm")
             elif trans_jump > self._trans_warn * mult and anomaly_level != 'REJECT':
                 anomaly_level = 'WARN'
-                warn_reasons.append(f"trans={trans_jump*1000:.0f}mm")
+                warn_reasons.append(f"trans={trans_jump:.0f}mm")
 
         # 更新异常计数
         is_anomaly = (anomaly_level == 'REJECT')
