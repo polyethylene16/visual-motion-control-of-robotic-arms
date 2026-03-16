@@ -5,7 +5,7 @@
 ## 功能概述
 
 - **内参标定**：基于棋盘格的相机内参标定与验证
-- **手眼标定**：Eye-in-Hand 配置，TSAI 方法，支持精度评估
+- **手眼标定**：Eye-in-Hand 配置，多方法自动对比（TSAI/PARK/HORAUD/ANDREFF/DANIILIDIS）、异常点剔除、非线性优化、留一法分析
 - **位姿估计**：ArUco 多标记检测，卡尔曼滤波平滑，多方法 PnP 最优选择
 - **精度验证**：坐标链一致性检验，平移/旋转分量独立验证
 
@@ -167,7 +167,7 @@ python scripts/verify_intrinsic.py --camera hikvision_normal
 ## 手眼标定流程
 
 **配置**：Eye-in-Hand（相机固定在机械臂末端），求解相机→末端的固定变换 `T_cam2gripper`。
-**算法**：OpenCV TSAI 方法，最少需要 15 组配对姿态数据。
+**算法**：支持 OpenCV 全部 5 种闭式方法（TSAI/PARK/HORAUD/ANDREFF/DANIILIDIS），可自动选最优；支持迭代异常点剔除、Levenberg-Marquardt 非线性精炼、留一法诊断。最少需要 15 组配对姿态数据。
 
 ### 第 1 步：`collect_handeye_data.py` — 采集配对数据
 
@@ -190,17 +190,60 @@ python scripts/collect_handeye_data.py --camera hikvision_normal
 ### 第 2 步：`run_handeye_calib.py` — 计算标定结果
 
 ```bash
+# 基本用法（默认 TSAI 方法，与旧版行为一致）
 python scripts/run_handeye_calib.py
-# 或指定自定义路径
+
+# 全量优化：多方法对比 + 异常点剔除 + 非线性精炼
+python scripts/run_handeye_calib.py --full
+
+# 仅多方法对比（自动选最优）
+python scripts/run_handeye_calib.py --compare-methods
+
+# 指定方法 + 异常点剔除（阈值 3mm）
+python scripts/run_handeye_calib.py --method horaud --outlier-rejection --max-error 3.0
+
+# 留一法分析（定位坏点）
+python scripts/run_handeye_calib.py --loo
+
+# 自定义数据路径
 python scripts/run_handeye_calib.py \
     --board Handeyecalib/board_to_cam.txt \
     --robot Handeyecalib/robot_tcp.txt \
     --output Handeyecalib/hand_eye_result.txt
 ```
 
+#### 优化参数
+
+| 参数 | 说明 |
+|------|------|
+| `--compare-methods` | 尝试所有 5 种方法，按误差排序，自动选最优 |
+| `--method NAME` | 指定方法（tsai/park/horaud/andreff/daniilidis）|
+| `--outlier-rejection` | 迭代剔除误差最大的位姿，直到所有点误差 < 阈值 |
+| `--max-error MM` | 剔除阈值（默认 5.0 mm）|
+| `--min-poses N` | 最少保留组数（默认 8），防止过度剔除 |
+| `--refine` | 在闭式解基础上用 Levenberg-Marquardt 非线性优化 |
+| `--loo` | 留一法分析：逐个去掉每组数据，看对误差的影响 |
+| `--full` | 等效于 `--compare-methods --outlier-rejection --refine` |
+
+#### 优化流程
+
+使用 `--full` 时的处理流程：
+
+1. **多方法对比**：5 种方法各跑一次，按误差排序，选最优方法
+2. **异常点剔除**：用最优方法迭代标定，每轮剔除误差最大的点（> 阈值）
+3. **非线性精炼**：在闭式解基础上用 LM 优化 6 个参数（Rodrigues 3 + 平移 3），若精炼后误差反而变大则自动放弃
+4. **结果报告**：输出方法对比表、逐点误差、剔除摘要
+
+#### 留一法分析
+
+`--loo` 用于诊断坏点：依次去掉每组数据重新标定，若去掉某点后误差显著下降（delta < -0.5 mm），说明该点是坏点。N=20 时仅需 20 次标定（每次 <1ms），完全可行。
+
 输出结果包含：
 - `cam2gripper` 平移向量（mm）和旋转矩阵（XYZ内旋欧拉角）
 - **误差分析**：用 `T_base_target = T_g2b × T_c2g × T_board2cam` 检验各姿态下棋盘格在基座坐标系的位置一致性
+- **多方法对比表**（使用 `--compare-methods` 时）：排名、方法名、误差、质量
+- **逐点误差表**：各位姿的误差，标记异常点
+- **异常点剔除摘要**（使用 `--outlier-rejection` 时）
 
 标定质量参考标准：
 
