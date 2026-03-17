@@ -7,6 +7,7 @@
 - **内参标定**：基于棋盘格的相机内参标定与验证
 - **手眼标定**：Eye-in-Hand 配置，多方法自动对比（TSAI/PARK/HORAUD/ANDREFF/DANIILIDIS）、异常点剔除、非线性优化、留一法分析
 - **位姿估计**：ArUco 多标记检测，卡尔曼滤波平滑，多方法 PnP 最优选择
+- **视觉伺服**：PBVS 手动步进 + 自动收敛，自适应 gain，安全检查
 - **精度验证**：坐标链一致性检验，平移/旋转分量独立验证
 
 ## 支持相机
@@ -294,6 +295,67 @@ python scripts/collect_aruco_poses.py --camera mecheye --image-folder ./mech_ima
 | `--output-dir` | 输出目录（默认 `.`）|
 | `--image-folder` | Mech-Eye 离线模式：指定图片文件夹路径 |
 
+## 视觉伺服 (PBVS)
+
+基于手眼标定 + ArUco 检测，实现 Position-Based Visual Servoing（PBVS），驱动机械臂自动逼近参考位置。
+
+### Stage 1：`visual_servo.py` — 按键手动步进
+
+实时检测 ArUco，按键控制机械臂逐步逼近参考位置。适合调试和验证。
+
+```bash
+python scripts/visual_servo.py --camera hikvision_normal
+
+# 不连机械臂，仅打印计算结果
+python scripts/visual_servo.py --camera hikvision_normal --no-robot
+
+# 加载已有参考位姿
+python scripts/visual_servo.py --camera hikvision_normal \
+    --aruco-ref data/aruco/aruco_pose_ref.txt
+```
+
+| 按键 | 操作 |
+|------|------|
+| `r` | 记录当前 ArUco 位姿为参考（基准位置）|
+| `m` | 计算目标 TCP，执行一步运动 |
+| `+` / `-` | 调节 gain（步幅系数，默认 0.3）|
+| `q` / `ESC` | 退出 |
+
+### Stage 2：`visual_servo_auto.py` — 自动 PBVS 循环
+
+在 Stage 1 基础上增加自动伺服：按 `a` 启动后，机械臂自动迭代逼近直到收敛。
+
+```bash
+python scripts/visual_servo_auto.py --camera hikvision_normal
+
+# dry-run 模式
+python scripts/visual_servo_auto.py --camera hikvision_normal --no-robot
+```
+
+| 按键 | 操作 |
+|------|------|
+| `r` | 设参考位置 |
+| `a` | 启动/停止自动伺服 |
+| `m` | 手动单步（自动未启动时）|
+| `+` / `-` | 调节 base gain |
+| `q` / `ESC` | 退出 |
+
+自动伺服参数：
+
+| 参数 | 说明 |
+|------|------|
+| `--gain` | 初始 base gain（默认 0.3）|
+| `--conv-trans` | 收敛平移阈值 mm（默认 1.0）|
+| `--conv-rot` | 收敛旋转阈值 deg（默认 0.5）|
+| `--max-steps` | 最大迭代步数（默认 50）|
+| `--timeout` | 总超时秒数（默认 120）|
+
+安全机制：
+- 单次移动超 50mm 或 5° 时拒绝执行
+- 自适应 gain（误差大时小步，误差小时大步，防抖动）
+- 连续检测丢失自动暂停（默认 10 帧）
+- 运动失败立即停止
+
 ## 精度验证
 
 ### 离线一：`verify_aruco_motion.py` — ArUco 检测精度（与手眼解耦）
@@ -380,6 +442,7 @@ robovision/          # 核心库
 ├── geometry/        # 坐标变换工具
 ├── calibration/     # 内参 / 手眼标定算法
 ├── robot/           # 机械臂接口（JAKA / Modbus）+ build_robot() 工厂
+├── servo/           # PBVS 视觉伺服（步进计算 / 会话管理 / OSD 显示）
 ├── network.py       # 网络接口自动配置
 ├── io/              # 文件读写工具
 ├── visualization/   # 位姿可视化
