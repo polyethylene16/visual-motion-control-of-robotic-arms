@@ -38,8 +38,11 @@ class ServoSession:
         self.intrinsics = None
         self.T_c2g = None
         self.T_aruco2cam_ref = None
+        self.ref_corners = None
         self.target_id = getattr(args, 'target_marker', 1)
         self.no_robot = getattr(args, 'no_robot', False)
+        self._reproj_warn_px = 8.0
+        self._reproj_max_px = 20.0
 
     def setup(self):
         """初始化所有资源。"""
@@ -48,6 +51,8 @@ class ServoSession:
         marker_cfg = cfg.get_marker()
         detection_cfg = cfg.get_detection()
         robot_cfg = cfg.get_robot(driver=args.robot_driver)
+        self._reproj_warn_px = detection_cfg.reproj_warn_px
+        self._reproj_max_px = detection_cfg.reproj_max_px
 
         # 手眼标定
         self.T_c2g = load_hand_eye_result(args.hand_eye)
@@ -119,6 +124,8 @@ class ServoSession:
             logger.warning("未检测到 ID%d，无法保存参考", self.target_id)
             return False
         self.T_aruco2cam_ref = aruco_to_matrix(target_data)
+        corners = target_data.get('filtered_corners')
+        self.ref_corners = corners.copy() if corners is not None else None
         ref_pose_vec = matrix_to_pose(self.T_aruco2cam_ref)
         os.makedirs(os.path.dirname(self.args.aruco_ref) or '.', exist_ok=True)
         save_pose_file(self.args.aruco_ref, np.array([ref_pose_vec]))
@@ -147,6 +154,66 @@ class ServoSession:
         )
         trans_err, rot_err = compute_pose_error(T_g2b_cur, T_g2b_target)
         return T_g2b_target, trans_err, rot_err
+
+    def evaluate_target_quality(self, target_data):
+        """
+        评估当前检测结果是否适合用于伺服。
+
+        Returns:
+            dict:
+              - level: 'OK' | 'WARN' | 'REJECT'
+              - allow_control: 是否允许计算/显示控制目标
+              - allow_manual_move: 是否允许手动 PBVS 执行一步
+              - allow_auto_move: 是否允许自动 PBVS 执行一步
+              - reason: 简短原因字符串
+        """
+        if target_data is None:
+            return {
+                'level': 'REJECT',
+                'allow_control': False,
+                'allow_manual_move': False,
+                'allow_auto_move': False,
+                'reason': f"未检测到 ID{self.target_id}",
+            }
+
+        status = str(target_data.get('status', 'OK')).upper()
+        method = str(target_data.get('method', ''))
+        reproj = float(target_data.get('reproj_err', 0.0))
+
+        if status == 'HOLD' or 'HOLD' in method:
+            return {
+                'level': 'REJECT',
+                'allow_control': False,
+                'allow_manual_move': False,
+                'allow_auto_move': False,
+                'reason': f"目标位姿处于 HOLD ({method or status})",
+            }
+
+        if reproj > self._reproj_max_px:
+            return {
+                'level': 'REJECT',
+                'allow_control': False,
+                'allow_manual_move': False,
+                'allow_auto_move': False,
+                'reason': f"reproj={reproj:.2f}px 超过上限 {self._reproj_max_px:.1f}px",
+            }
+
+        if status == 'WARN' or '!' in method or reproj > self._reproj_warn_px:
+            return {
+                'level': 'WARN',
+                'allow_control': True,
+                'allow_manual_move': True,
+                'allow_auto_move': False,
+                'reason': f"目标质量告警: {method or status}, reproj={reproj:.2f}px",
+            }
+
+        return {
+            'level': 'OK',
+            'allow_control': True,
+            'allow_manual_move': True,
+            'allow_auto_move': True,
+            'reason': f"目标质量正常: {method or status}, reproj={reproj:.2f}px",
+        }
 
     def close(self):
         """清理资源。"""

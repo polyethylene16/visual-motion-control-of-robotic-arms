@@ -295,9 +295,26 @@ python scripts/collect_aruco_poses.py --camera mecheye --image-folder ./mech_ima
 | `--output-dir` | 输出目录（默认 `.`）|
 | `--image-folder` | Mech-Eye 离线模式：指定图片文件夹路径 |
 
-## 视觉伺服 (PBVS)
+## 视觉伺服 (PBVS / Hybrid)
 
-基于手眼标定 + ArUco 检测，实现 Position-Based Visual Servoing（PBVS），驱动机械臂自动逼近参考位置。
+基于手眼标定 + ArUco 检测，实现 Position-Based Visual Servoing（PBVS），并逐步扩展到 PBVS + IBVS 的混合控制。
+当前工程分三阶段推进：
+
+- Stage 1：手动 PBVS 步进，用于看目标位姿、验证手眼链路和安全步长
+- Stage 2：自动 PBVS 闭环，用于远距离自动逼近
+- Stage 3：Hybrid 状态机，远距离 PBVS，近距离切到精对齐阶段；当前先支持 `pbvs-fine`，并接入第一版 `ibvs-corners`
+
+从这次版本开始，PBVS 控制前会统一做目标质量门控，使用：
+
+- `target_data['reproj_err']`
+- `target_data['status']`
+- `target_data['method']`
+
+门控策略：
+
+- `OK`：允许手动/自动伺服
+- `WARN`：允许显示和手动参考，但自动伺服不会继续追踪
+- `REJECT`：禁止用于控制和运动（例如 `HOLD` 或重投影误差过大）
 
 ### Stage 1：`visual_servo.py` — 按键手动步进
 
@@ -355,6 +372,76 @@ python scripts/visual_servo_auto.py --camera hikvision_normal --no-robot
 - 自适应 gain（误差大时小步，误差小时大步，防抖动）
 - 连续检测丢失自动暂停（默认 10 帧）
 - 运动失败立即停止
+
+### Stage 3：`visual_servo_hybrid.py` — PBVS Approach + Fine Align
+
+Hybrid 脚本用于渐进式接入 IBVS：
+
+- `PBVS_APPROACH`：远距离粗逼近
+- `ALIGN`：近距离精对齐
+
+当前 `ALIGN` 支持两种模式：
+
+- `pbvs-fine`：继续使用更小步长的 PBVS
+- `ibvs-corners`：第一版基于 ArUco 四角点的 IBVS，仅控制 `x / y / rz`
+
+```bash
+# 默认：PBVS 粗逼近 + PBVS 精对齐
+python scripts/visual_servo_hybrid.py --camera hikvision_normal
+
+# 近距离对齐阶段切到第一版 IBVS
+python scripts/visual_servo_hybrid.py \
+    --camera hikvision_normal \
+    --align-mode ibvs-corners
+```
+
+| 参数 | 说明 |
+|------|------|
+| `--gain` | 粗逼近阶段 PBVS base gain（默认 0.3）|
+| `--fine-gain` | 精对齐阶段 gain（默认 0.12）|
+| `--approach-trans` | 从 PBVS 进入 ALIGN 的平移阈值 mm（默认 15）|
+| `--approach-rot` | 从 PBVS 进入 ALIGN 的旋转阈值 deg（默认 2.0）|
+| `--fine-trans` | 完成对齐的平移阈值 mm（默认 2.0）|
+| `--fine-rot` | 完成对齐的旋转阈值 deg（默认 0.5）|
+| `--align-mode` | `pbvs-fine` 或 `ibvs-corners` |
+
+第一版 `ibvs-corners` 的边界：
+
+- 使用 ArUco 四角点作为图像特征
+- 用当前 marker 深度近似全部特征点深度
+- 当前只控制 `x / y / rz`
+- 仍然复用现有安全检查和阻塞式 `move_and_wait()`
+
+这意味着它已经能作为近距离精对齐入口，但还不是最终插枪控制器；后续仍需要现场调参和更细的特征/限幅设计。
+
+## 自动手眼采样
+
+`auto_handeye_collect.py` 现在不再依赖写死的绝对轨迹点，而是围绕一个给定的 TCP 中心位姿自动生成采样点。
+
+```bash
+# 用当前 TCP 作为采样中心
+python scripts/auto_handeye_collect.py --camera hikvision_normal --robot-driver modbus
+
+# 显式指定采样中心
+python scripts/auto_handeye_collect.py \
+    --camera hikvision_normal \
+    --robot-driver modbus \
+    --start-pose -350 750 350 -177.5 -1.6 89.5
+
+# 先看采样点，不实际运动
+python scripts/auto_handeye_collect.py \
+    --camera hikvision_normal \
+    --robot-driver modbus \
+    --start-pose -350 750 350 -177.5 -1.6 89.5 \
+    --dry-run
+```
+
+默认采样策略：
+
+- 空间范围：围绕中心位姿形成约 `200mm x 200mm x 130mm` 的采样块
+- 位置模板：中心点、6 个轴点、4 个 XY 角点、4 个补点
+- 姿态模板：原姿态、`Rx+`、`Rx-`、`Ry+`、`Rz-`
+- 总采样点数：默认 51 个
 
 ## 精度验证
 

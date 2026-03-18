@@ -2,17 +2,18 @@
 """
 自动手眼标定数据采集 | Automatic Hand-Eye Calibration Data Collection
 
-自动遍历预设轨迹点，每到一个位姿自动拍照检测棋盘格并保存。
+围绕给定的起始 TCP 位姿自动生成一组采样位姿，每到一个位姿自动拍照检测棋盘格并保存。
 替代手动示教器操作 + 按键保存的流程。
 
 用法：
     python scripts/auto_handeye_collect.py               # 实际运行
     python scripts/auto_handeye_collect.py --dry-run      # 只打印轨迹，不运动
+    python scripts/auto_handeye_collect.py --start-pose -350 750 350 -177.5 -1.6 89.5
 
 ⚠️ 单位约定：
     - move_linear() 输入：mm, deg
     - get_tcp_pose() 输出：mm, deg
-    - 轨迹点定义：mm, deg
+    - 起始位姿/轨迹点定义：mm, deg
 """
 
 import argparse
@@ -32,6 +33,7 @@ import numpy as np
 from robovision.cameras import build_camera
 from robovision.config.loader import get_config
 from robovision.detection.chessboard import ChessboardDetector
+from robovision.geometry.transforms import pose_to_matrix, matrix_to_pose
 from robovision.robot import build_robot
 from robovision.io.pose_file import PoseFileWriter
 
@@ -42,70 +44,79 @@ cv2.setNumThreads(1)
 cv2.setUseOptimized(True)
 
 # ---------------------------------------------------------------------------
-# 轨迹定义（单位：毫米, 度）
+# 采样策略定义（单位：毫米, 度）
 # ---------------------------------------------------------------------------
 
-# 基准姿态（纯平移段的典型姿态）
-BASE_ORIENTATION = (-177.5, -1.6, 89.5)  # rx, ry, rz
-
-# 旋转变化姿态（增加旋转多样性）
-ROTATED_ORIENTATIONS = [
-    (179.7, -3.4, 90.2),
-    (174.3, -5.5, 106.8),
-    (175.7, -11.7, 120.8),
-    (172.5, -7.9, 140.8),
-    (168.8, -5.7, 179.3),
-    (168.9, -5.7, -142.8),
-    (-175.5, 2.1, -112.9),
-    (-170.6, 7.7, -117.1),
-]
-
-# 位置网格（毫米）
-POSITIONS = [
-    # 第一层 Z≈350mm（中间高度，棋盘格最容易拍到）
-    (-350, 700, 350),
-    (-350, 800, 350),
-    (-280, 700, 350),
-    (-280, 800, 350),
-    (-420, 700, 350),
-    # 第二层 Z≈400mm
-    (-350, 750, 400),
-    (-280, 750, 400),
-    (-420, 750, 400),
-    # 低位 Z≈200mm（更近，视角不同）
-    (-350, 750, 200),
-    (-280, 700, 200),
-]
-
-# 旋转段使用的位置子集（索引）
-ROTATION_POSITION_INDICES = [0, 2, 5, 8]
+DEFAULT_XY_SPAN_MM = 100.0
+DEFAULT_Z_DOWN_MM = 50.0
+DEFAULT_Z_UP_MM = 80.0
+DEFAULT_ROT_DEG = 8.0
+DEFAULT_ROT_Z_DEG = 5.0
+MAX_DIRECT_STEP_TRANS_MM = 160.0
+MAX_DIRECT_STEP_ROT_DEG = 20.0
 
 
-def build_waypoints():
-    """生成轨迹点列表，每个元素 (x_m, y_m, z_m, rx_deg, ry_deg, rz_deg)。"""
+def _pose_key(pose):
+    return tuple(round(float(v), 4) for v in pose)
+
+
+def build_waypoints(center_pose,
+                    xy_span=DEFAULT_XY_SPAN_MM,
+                    z_down=DEFAULT_Z_DOWN_MM,
+                    z_up=DEFAULT_Z_UP_MM,
+                    rot_delta=DEFAULT_ROT_DEG,
+                    rot_z_delta=DEFAULT_ROT_Z_DEG):
+    """围绕中心 TCP 生成采样位姿列表。"""
+    cx, cy, cz, crx, cry, crz = [float(v) for v in center_pose]
+    center_T = pose_to_matrix(center_pose)
+
+    offsets = [
+        (0.0, 0.0, 0.0),
+        (xy_span, 0.0, 0.0),
+        (-xy_span, 0.0, 0.0),
+        (0.0, xy_span, 0.0),
+        (0.0, -xy_span, 0.0),
+        (0.0, 0.0, z_up),
+        (0.0, 0.0, -z_down),
+        (xy_span, xy_span, 0.0),
+        (xy_span, -xy_span, 0.0),
+        (-xy_span, xy_span, 0.0),
+        (-xy_span, -xy_span, 0.0),
+        (xy_span, 0.0, z_up * 0.5),
+        (-xy_span, 0.0, z_up * 0.5),
+        (0.0, xy_span, -z_down * 0.5),
+        (0.0, -xy_span, -z_down * 0.5),
+    ]
+
+    orientation_variants = [
+        (0.0, 0.0, 0.0),
+        (rot_delta, 0.0, 0.0),
+        (-rot_delta, 0.0, 0.0),
+        (0.0, rot_delta, 0.0),
+        (0.0, 0.0, -rot_z_delta),
+    ]
+
+    rotate_indices = {0, 1, 2, 3, 4, 7, 8, 9, 10}
     waypoints = []
-    # 纯平移段：所有位置 × 基准姿态
-    for pos in POSITIONS:
-        wp = (*pos, *BASE_ORIENTATION)
-        waypoints.append(wp)
-    # 旋转段：部分位置 × 所有旋转姿态
-    for idx in ROTATION_POSITION_INDICES:
-        pos = POSITIONS[idx]
-        for ori in ROTATED_ORIENTATIONS:
-            wp = (*pos, *ori)
-            waypoints.append(wp)
+    seen = set()
+
+    for idx, (dx, dy, dz) in enumerate(offsets):
+        base_pose = [cx + dx, cy + dy, cz + dz, crx, cry, crz]
+        candidates = orientation_variants if idx in rotate_indices else [(0.0, 0.0, 0.0)]
+        for drx, dry, drz in candidates:
+            if drx == 0.0 and dry == 0.0 and drz == 0.0:
+                pose = base_pose
+            else:
+                target_T = center_T.copy()
+                target_T[:3, 3] = [cx + dx, cy + dy, cz + dz]
+                rot_pose = [0.0, 0.0, 0.0, crx + drx, cry + dry, crz + drz]
+                target_T[:3, :3] = pose_to_matrix(rot_pose)[:3, :3]
+                pose = matrix_to_pose(target_T)
+            key = _pose_key(pose)
+            if key not in seen:
+                seen.add(key)
+                waypoints.append([float(v) for v in pose])
     return waypoints
-
-
-def pose_to_cartesian(wp):
-    """轨迹点 (mm, deg) → CartesianPose (mm, deg)。"""
-    from third_party.robot_driver.robot_driver_interface import CartesianPose
-    x, y, z, rx, ry, rz = wp
-    return CartesianPose(
-        x=x, y=y, z=z,
-        rx=rx, ry=ry, rz=rz,
-    )
-
 
 # ---------------------------------------------------------------------------
 # 主逻辑
@@ -131,6 +142,19 @@ def parse_args():
                         help='棋盘格位姿输出文件')
     parser.add_argument('--robot-output', type=str, default='data/handeye/robot_tcp.txt',
                         help='机械臂位姿输出文件')
+    parser.add_argument('--start-pose', type=float, nargs=6, metavar=('X', 'Y', 'Z', 'RX', 'RY', 'RZ'),
+                        default=None,
+                        help='采样中心位姿，单位 mm/deg；不传则读取当前 TCP 作为中心')
+    parser.add_argument('--xy-span', type=float, default=DEFAULT_XY_SPAN_MM,
+                        help=f'中心点两侧的 X/Y 采样范围，默认 {DEFAULT_XY_SPAN_MM:.0f} mm')
+    parser.add_argument('--z-down', type=float, default=DEFAULT_Z_DOWN_MM,
+                        help=f'相对中心向下采样范围，默认 {DEFAULT_Z_DOWN_MM:.0f} mm')
+    parser.add_argument('--z-up', type=float, default=DEFAULT_Z_UP_MM,
+                        help=f'相对中心向上采样范围，默认 {DEFAULT_Z_UP_MM:.0f} mm')
+    parser.add_argument('--rot-delta', type=float, default=DEFAULT_ROT_DEG,
+                        help=f'每个位置附加的小角度旋转幅度，默认 {DEFAULT_ROT_DEG:.0f} deg')
+    parser.add_argument('--rot-z-delta', type=float, default=DEFAULT_ROT_Z_DEG,
+                        help=f'每个位置附加的 Rz 旋转幅度，默认 {DEFAULT_ROT_Z_DEG:.0f} deg')
     parser.add_argument('--dry-run', action='store_true',
                         help='只打印轨迹点，不实际运动')
     parser.add_argument('--settle-time', type=float, default=0.5,
@@ -148,21 +172,34 @@ def dry_run(waypoints):
     logger.info("=== DRY RUN: %d 个轨迹点 ===", len(waypoints))
     for i, wp in enumerate(waypoints):
         x, y, z, rx, ry, rz = wp
-        logger.info("[%02d] pos=(%.3f, %.3f, %.3f)m  ori=(%.1f, %.1f, %.1f)°",
+        logger.info("[%02d] pos=(%.1f, %.1f, %.1f)mm  ori=(%.1f, %.1f, %.1f)°",
                     i + 1, x, y, z, rx, ry, rz)
     logger.info("=== DRY RUN 完成 ===")
+
+
+def pose_delta(cur_pose, target_pose):
+    cur_T = pose_to_matrix(cur_pose)
+    target_T = pose_to_matrix(target_pose)
+    delta_T = np.linalg.inv(cur_T) @ target_T
+    trans_mm = float(np.linalg.norm(delta_T[:3, 3]))
+    from robovision.geometry.transforms import rotation_angle_deg
+    rot_deg = rotation_angle_deg(np.eye(3), delta_T[:3, :3])
+    return trans_mm, rot_deg
+
+
+def move_direct(robot, target_pose, timeout):
+    from third_party.robot_driver.robot_driver_interface import CartesianPose
+    target = CartesianPose(
+        x=target_pose[0], y=target_pose[1], z=target_pose[2],
+        rx=target_pose[3], ry=target_pose[4], rz=target_pose[5],
+    )
+    return robot.move_and_wait(target, timeout=timeout)
 
 
 def main():
     args = parse_args()
     if args.debug:
         logging.getLogger().setLevel(logging.DEBUG)
-
-    waypoints = build_waypoints()
-
-    if args.dry_run:
-        dry_run(waypoints)
-        return
 
     # 注册信号处理
     signal.signal(signal.SIGINT, _signal_handler)
@@ -176,6 +213,10 @@ def main():
     logger.info("正在连接机械臂: %s", robot_cfg.ip)
     if not robot.connect():
         logger.error("机械臂连接失败，退出")
+        return
+    if not hasattr(robot, 'move_and_wait'):
+        logger.error("当前机械臂驱动不支持直接 TCP 运动接口 move_and_wait()，自动采集暂不支持该驱动")
+        robot.disconnect()
         return
 
     # 连接相机
@@ -194,7 +235,25 @@ def main():
         camera.close()
         robot.disconnect()
         return
-    logger.info("Home 位姿: X=%.4f Y=%.4f Z=%.4f", *home_pose[:3])
+    logger.info("当前 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f", *home_pose)
+
+    center_pose = [float(v) for v in (args.start_pose if args.start_pose is not None else home_pose)]
+    logger.info("采样中心: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f", *center_pose)
+
+    waypoints = build_waypoints(
+        center_pose=center_pose,
+        xy_span=args.xy_span,
+        z_down=args.z_down,
+        z_up=args.z_up,
+        rot_delta=args.rot_delta,
+        rot_z_delta=args.rot_z_delta,
+    )
+
+    if args.dry_run:
+        dry_run(waypoints)
+        camera.close()
+        robot.disconnect()
+        return
 
     # 准备输出文件
     os.makedirs(os.path.dirname(args.board_output), exist_ok=True)
@@ -219,12 +278,22 @@ def main():
                 break
 
             x, y, z, rx, ry, rz = wp
-            logger.info("[%02d/%02d] 移动到 pos=(%.3f,%.3f,%.3f)m ori=(%.1f,%.1f,%.1f)°",
+            logger.info("[%02d/%02d] 移动到 pos=(%.1f,%.1f,%.1f)mm ori=(%.1f,%.1f,%.1f)°",
                         i + 1, total, x, y, z, rx, ry, rz)
 
-            # 发送运动指令（mm, deg）
-            target = pose_to_cartesian(wp)
-            ok = robot.move_and_wait(target, timeout=args.move_timeout)
+            current_pose = robot.get_tcp_pose()
+            if current_pose is None:
+                logger.warning("[%02d] 无法读取当前 TCP，跳过", i + 1)
+                skipped_move += 1
+                continue
+            step_trans, step_rot = pose_delta(current_pose, wp)
+            if step_trans > MAX_DIRECT_STEP_TRANS_MM or step_rot > MAX_DIRECT_STEP_ROT_DEG:
+                logger.warning("[%02d] 单次运动过大: %.1f mm / %.1f deg，跳过",
+                               i + 1, step_trans, step_rot)
+                skipped_move += 1
+                continue
+
+            ok = move_direct(robot, wp, timeout=args.move_timeout)
             if not ok:
                 logger.warning("[%02d] 运动失败或超时，跳过", i + 1)
                 skipped_move += 1
@@ -281,8 +350,7 @@ def main():
         # 回 home
         if not _stop_requested and home_pose is not None:
             logger.info("返回 Home 位姿...")
-            home_target = pose_to_cartesian((*home_pose[:3], *home_pose[3:]))
-            robot.move_and_wait(home_target, timeout=args.move_timeout)
+            move_direct(robot, home_pose, timeout=args.move_timeout)
 
         camera.close()
         robot.disconnect()

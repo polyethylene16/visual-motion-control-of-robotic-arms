@@ -42,13 +42,11 @@ if _ROOT not in sys.path:
 
 import cv2
 
-from robovision.geometry.transforms import matrix_to_pose
 from robovision.servo.core import (
     DEFAULT_GAIN, GAIN_MIN, GAIN_MAX, GAIN_STEP,
-    compute_step_pose, check_step_safety, execute_move,
     adaptive_gain,
 )
-from robovision.servo.osd import put_text, draw_servo_status, draw_status_bar
+from robovision.servo.runner import build_frame_state, render_frame, run_pbvs_step
 from robovision.servo.session import ServoSession
 
 logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(name)s: %(message)s')
@@ -129,40 +127,17 @@ def main():
 
     try:
         while True:
-            frame, aruco_result, target_data, tcp, T_g2b_cur = session.read_and_detect()
-            if frame is None:
+            state = build_frame_state(session)
+            if state.frame is None:
                 if cv2.waitKey(10) & 0xFF in (ord('q'), 27):
                     break
                 continue
 
-            vis = session.draw_aruco(frame, aruco_result, tcp)
-            h, w = vis.shape[:2]
-            y = 35 + len(aruco_result) * 100 + 80
-
-            if not target_data:
-                put_text(vis, f"ID{session.target_id} NOT DETECTED", y, (0, 0, 255))
-                y += 40
-
-            # 计算目标和误差
-            T_g2b_target, trans_err, rot_err = session.compute_target(target_data, tcp, T_g2b_cur)
-            target_pose = matrix_to_pose(T_g2b_target) if T_g2b_target is not None else None
-
-            if T_g2b_target is None and target_data is not None and args.no_robot:
-                put_text(vis, "ArUco detected (no-robot mode)", y, (0, 200, 0))
-                y += 30
-
-            # OSD
-            y = draw_servo_status(vis, y, gain, trans_err, rot_err, target_pose,
-                                  moving, step_history, ref_set=session.ref_set,
-                                  auto_mode=auto_mode, auto_step=auto_step,
-                                  auto_max_steps=args.max_steps)
-            keys_help = "a=Auto m=Move r=Ref +/-=Gain q=Quit"
-            draw_status_bar(vis, session.ref_set, session.robot_status_str, gain,
-                            keys_help, auto_mode=auto_mode)
-
-            # 显示
-            scale = 0.4
-            disp = cv2.resize(vis, (int(w * scale), int(h * scale)))
+            disp = render_frame(
+                session, state, gain, moving, step_history,
+                "a=Auto m=Move r=Ref +/-=Gain q=Quit",
+                auto_mode=auto_mode, auto_step=auto_step, auto_max_steps=args.max_steps,
+            )
             cv2.imshow(win, disp)
 
             # === 自动伺服循环 ===
@@ -172,47 +147,38 @@ def main():
                     stop_auto(f"总超时 {args.timeout:.0f}s")
                 elif auto_step >= args.max_steps:
                     stop_auto(f"达到最大步数 {args.max_steps}")
-                elif T_g2b_target is None:
+                elif state.T_g2b_target is None:
                     # 检测丢失
                     lost_count += 1
                     if lost_count >= DEFAULT_LOST_LIMIT:
                         stop_auto(f"连续 {DEFAULT_LOST_LIMIT} 帧未检测到目标")
                     else:
                         logger.debug("检测丢失 %d/%d", lost_count, DEFAULT_LOST_LIMIT)
+                elif not state.quality['allow_auto_move']:
+                    lost_count += 1
+                    if lost_count >= DEFAULT_LOST_LIMIT:
+                        stop_auto(f"目标质量不足，连续 {DEFAULT_LOST_LIMIT} 帧未满足自动伺服条件")
+                    else:
+                        logger.debug("目标质量不足 %d/%d: %s", lost_count, DEFAULT_LOST_LIMIT,
+                                     state.quality['reason'])
                 else:
                     lost_count = 0
                     # 收敛检查
-                    if trans_err < args.conv_trans and rot_err < args.conv_rot:
-                        stop_auto(f"收敛! 误差={trans_err:.2f}mm/{rot_err:.2f}deg")
+                    if state.trans_err < args.conv_trans and state.rot_err < args.conv_rot:
+                        stop_auto(f"收敛! 误差={state.trans_err:.2f}mm/{state.rot_err:.2f}deg")
                     else:
                         # 自适应 gain
-                        gain = adaptive_gain(trans_err, base_gain)
-
-                        T_step, step_trans, step_rot = compute_step_pose(
-                            T_g2b_cur, T_g2b_target, gain)
-                        step_pose = matrix_to_pose(T_step)
-
-                        logger.info("[AUTO #%d] 误差=%.2f mm/%.2f deg, gain=%.2f, "
-                                    "步进=%.2f mm/%.2f deg",
-                                    auto_step + 1, trans_err, rot_err, gain,
-                                    step_trans, step_rot)
-
-                        safe, reason = check_step_safety(step_trans, step_rot)
-                        if not safe:
-                            stop_auto(f"安全检查失败: {reason}")
-                        elif args.no_robot:
-                            logger.info("[DRY RUN] 不执行运动")
-                            step_history.append((trans_err, rot_err))
+                        gain = adaptive_gain(state.trans_err, base_gain)
+                        moving = True
+                        ok, reason, trans_err, rot_err = run_pbvs_step(
+                            session, state, gain, no_robot=args.no_robot)
+                        moving = False
+                        if ok:
+                            if trans_err is not None and rot_err is not None:
+                                step_history.append((trans_err, rot_err))
                             auto_step += 1
                         else:
-                            moving = True
-                            ok = execute_move(session.robot, step_pose)
-                            moving = False
-                            if ok:
-                                step_history.append((trans_err, rot_err))
-                                auto_step += 1
-                            else:
-                                stop_auto("运动失败")
+                            stop_auto(reason)
 
             # === 按键处理 ===
             key = cv2.waitKey(1) & 0xFF
@@ -228,8 +194,10 @@ def main():
                 else:
                     if not session.ref_set:
                         logger.warning("请先按 r 设定参考位姿")
-                    elif T_g2b_target is None:
+                    elif state.T_g2b_target is None:
                         logger.warning("无法启动自动（检查 ArUco 检测/机械臂连接）")
+                    elif not state.quality['allow_auto_move']:
+                        logger.warning("当前目标质量不允许启动自动伺服: %s", state.quality['reason'])
                     else:
                         auto_mode = True
                         auto_step = 0
@@ -244,7 +212,7 @@ def main():
             elif key == ord('r'):
                 if auto_mode:
                     continue  # 自动模式中忽略
-                if session.set_reference(target_data):
+                if session.set_reference(state.target_data):
                     step_history.clear()
 
             elif key == ord('+') or key == ord('='):
@@ -260,31 +228,14 @@ def main():
             elif key == ord('m'):
                 if auto_mode or moving:
                     continue
-                if T_g2b_target is None:
-                    logger.warning("无法计算目标（检查参考位姿/ArUco检测/机械臂连接）")
-                    continue
-
-                T_step, step_trans, step_rot = compute_step_pose(
-                    T_g2b_cur, T_g2b_target, gain)
-                step_pose = matrix_to_pose(T_step)
-
-                logger.info("步进计算: 平移=%.2f mm, 旋转=%.2f deg (gain=%.2f)",
-                            step_trans, step_rot, gain)
-
-                safe, reason = check_step_safety(step_trans, step_rot)
-                if not safe:
+                moving = True
+                ok, reason, trans_err, rot_err = run_pbvs_step(
+                    session, state, gain, no_robot=args.no_robot)
+                moving = False
+                if not ok:
                     logger.warning(reason)
-                    continue
-
-                if args.no_robot:
-                    logger.info("[DRY RUN] 不执行运动")
+                elif trans_err is not None and rot_err is not None:
                     step_history.append((trans_err, rot_err))
-                else:
-                    moving = True
-                    ok = execute_move(session.robot, step_pose)
-                    moving = False
-                    if ok:
-                        step_history.append((trans_err, rot_err))
 
     finally:
         session.close()
