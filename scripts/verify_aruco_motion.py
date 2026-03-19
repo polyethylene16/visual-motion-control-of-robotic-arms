@@ -38,9 +38,9 @@ logger = logging.getLogger(__name__)
 def parse_args():
     parser = argparse.ArgumentParser(
         description='ArUco 运动一致性验证（自动分段，C(N,2) 全配对）')
-    parser.add_argument('--aruco-file', type=str, default='data/aruco/aruco_pose_id1.txt',
+    parser.add_argument('--aruco-file', type=str, default='data/aruco/aruco_pose_id0.txt',
                         help='ArUco 位姿文件（毫米，度）')
-    parser.add_argument('--tcp-file', type=str, default='data/aruco/robot_tcp_id1.txt',
+    parser.add_argument('--tcp-file', type=str, default='data/aruco/robot_tcp_id0.txt',
                         help='机械臂 TCP 文件，与 aruco-file 行对行（毫米）')
     parser.add_argument('--angle-tol', type=float, default=0.05,
                         help='角度变化容差（度，默认 0.05），相邻帧角度差 < 此值视为纯平移')

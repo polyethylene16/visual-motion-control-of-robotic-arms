@@ -47,12 +47,12 @@ cv2.setUseOptimized(True)
 # 采样策略定义（单位：毫米, 度）
 # ---------------------------------------------------------------------------
 
-DEFAULT_XY_SPAN_MM = 100.0
-DEFAULT_Z_DOWN_MM = 50.0
-DEFAULT_Z_UP_MM = 80.0
-DEFAULT_ROT_DEG = 8.0
-DEFAULT_ROT_Z_DEG = 5.0
-MAX_DIRECT_STEP_TRANS_MM = 160.0
+DEFAULT_XY_SPAN_MM = 80.0
+DEFAULT_Z_DOWN_MM = 40.0
+DEFAULT_Z_UP_MM = 60.0
+DEFAULT_ROT_DEG = 6.0
+DEFAULT_ROT_Z_DEG = 6.0
+MAX_DIRECT_STEP_TRANS_MM = 200.0
 MAX_DIRECT_STEP_ROT_DEG = 20.0
 
 
@@ -118,6 +118,28 @@ def build_waypoints(center_pose,
                 waypoints.append([float(v) for v in pose])
     return waypoints
 
+
+def sort_waypoints_nearest(waypoints):
+    """最近邻贪心排序，减少连续 waypoint 间的运动距离。"""
+    if len(waypoints) <= 2:
+        return waypoints
+    remaining = list(range(1, len(waypoints)))  # 第 0 个（中心）固定为起点
+    ordered = [0]
+    while remaining:
+        last = waypoints[ordered[-1]]
+        best_idx, best_dist = None, float('inf')
+        for idx in remaining:
+            wp = waypoints[idx]
+            dt = sum((a - b)**2 for a, b in zip(last[:3], wp[:3])) ** 0.5
+            dr = sum((a - b)**2 for a, b in zip(last[3:], wp[3:])) ** 0.5
+            d = dt + dr * 5.0  # 1° ≈ 5mm 权重
+            if d < best_dist:
+                best_dist, best_idx = d, idx
+        ordered.append(best_idx)
+        remaining.remove(best_idx)
+    return [waypoints[i] for i in ordered]
+
+
 # ---------------------------------------------------------------------------
 # 主逻辑
 # ---------------------------------------------------------------------------
@@ -163,6 +185,8 @@ def parse_args():
                         help='单次运动超时（秒）')
     parser.add_argument('--reproj-threshold', type=float, default=2.0,
                         help='重投影误差阈值（像素），超过则跳过')
+    parser.add_argument('--no-display', action='store_true',
+                        help='不显示画面（SSH 无头模式）')
     parser.add_argument('--debug', action='store_true')
     return parser.parse_args()
 
@@ -187,16 +211,50 @@ def pose_delta(cur_pose, target_pose):
     return trans_mm, rot_deg
 
 
-def move_direct(robot, target_pose, timeout):
+def move_with_display(robot, target_pose, timeout, camera=None,
+                      show_display=False, win=None, disp_scale=0.4,
+                      info_text="", stop_flag_fn=None):
+    """发送运动指令，轮询等待完成，期间持续刷新相机画面避免冻结。"""
     from third_party.robot_driver.robot_driver_interface import CartesianPose
     target = CartesianPose(
         x=target_pose[0], y=target_pose[1], z=target_pose[2],
         rx=target_pose[3], ry=target_pose[4], rz=target_pose[5],
     )
-    return robot.move_and_wait(target, timeout=timeout)
+    ret = robot.move_linear(target)
+    if ret != 0:
+        logger.warning("move_linear 指令下发失败 (ret=%d)", ret)
+        return False
+
+    time.sleep(0.1)  # 等运动启动
+    start = time.time()
+    while time.time() - start < timeout:
+        if stop_flag_fn and stop_flag_fn():
+            return False
+        status = robot.get_status()
+        if status == 0:
+            return True
+        # 运动中：读帧刷新显示
+        if show_display and camera is not None:
+            ok_f, frame = camera.read_frame(timeout=0)
+            if frame is not None:
+                small = cv2.resize(frame, (int(frame.shape[1] * disp_scale),
+                                           int(frame.shape[0] * disp_scale)))
+                cv2.putText(small, info_text, (10, 20),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 200, 255), 1)
+                cv2.imshow(win, small)
+            key = cv2.waitKey(30) & 0xFF
+            if key in (ord('q'), 27):
+                global _stop_requested
+                _stop_requested = True
+                return False
+        else:
+            time.sleep(0.05)
+    logger.warning("move_with_display 超时 (%.1fs)", timeout)
+    return False
 
 
 def main():
+    global _stop_requested
     args = parse_args()
     if args.debug:
         logging.getLogger().setLevel(logging.DEBUG)
@@ -228,6 +286,18 @@ def main():
     detector = ChessboardDetector.from_config(intrinsics, chess_cfg, detect_scale=detect_scale)
     logger.info("棋盘格检测缩放: %.2f (图像 %dx%d)", detect_scale, w, h)
 
+    # 可视化窗口
+    show_display = not args.no_display
+    disp_scale = 0.4
+    if show_display:
+        win = "auto_handeye_collect"
+        cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(win, 1280, 720)
+        # 预算缩放后的内参，用于在小图上画坐标轴
+        K_small = intrinsics.camera_matrix.copy()
+        K_small[0, :] *= disp_scale  # fx, cx
+        K_small[1, :] *= disp_scale  # fy, cy
+
     # 记录 home 位姿
     home_pose = robot.get_tcp_pose()
     if home_pose is None:
@@ -248,6 +318,8 @@ def main():
         rot_delta=args.rot_delta,
         rot_z_delta=args.rot_z_delta,
     )
+    waypoints = sort_waypoints_nearest(waypoints)
+    logger.info("已对 %d 个 waypoints 做最近邻排序", len(waypoints))
 
     if args.dry_run:
         dry_run(waypoints)
@@ -293,19 +365,38 @@ def main():
                 skipped_move += 1
                 continue
 
-            ok = move_direct(robot, wp, timeout=args.move_timeout)
+            ok = move_with_display(
+                robot, wp, timeout=args.move_timeout,
+                camera=camera, show_display=show_display,
+                win=win if show_display else None, disp_scale=disp_scale,
+                info_text=f"[{i+1}/{total}] moving...",
+                stop_flag_fn=lambda: _stop_requested,
+            )
             if not ok:
                 logger.warning("[%02d] 运动失败或超时，跳过", i + 1)
                 skipped_move += 1
                 continue
 
-            # 稳定等待
-            time.sleep(args.settle_time)
-
-            # 拍照
+            # 稳定等待 + 持续取流显示（丢弃运动中的缓冲帧）
+            t_end = time.monotonic() + args.settle_time
             frame = None
-            for _ in range(3):  # 丢弃缓冲帧
-                ok_frame, frame = camera.read_frame(timeout=1.0)
+            while time.monotonic() < t_end:
+                ok_frame, frame = camera.read_frame(timeout=0.1)
+                if show_display and frame is not None:
+                    small = cv2.resize(frame, (int(frame.shape[1]*disp_scale), int(frame.shape[0]*disp_scale)))
+                    cv2.putText(small, f"[{i+1}/{total}] settling...",
+                                (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 200, 255), 1)
+                    cv2.imshow(win, small)
+                    key = cv2.waitKey(1) & 0xFF
+                    if key in (ord('q'), 27):
+                        _stop_requested = True
+                        break
+            if _stop_requested:
+                logger.warning("用户按 q 退出")
+                break
+
+            # 最终拍照（settle 后的新帧）
+            ok_frame, frame = camera.read_frame(timeout=1.0)
             if frame is None:
                 logger.warning("[%02d] 拍照失败，跳过", i + 1)
                 skipped_detect += 1
@@ -313,6 +404,50 @@ def main():
 
             # 检测棋盘格
             result = detector.detect(frame)
+
+            # --- 可视化（先缩放再绘制，避免在 6MP 图上操作卡顿） ---
+            if show_display and frame is not None:
+                small = cv2.resize(frame, (int(frame.shape[1]*disp_scale), int(frame.shape[0]*disp_scale)))
+                if result is not None:
+                    # 角点
+                    corners_s = result['corners'] * disp_scale
+                    cv2.drawChessboardCorners(small, detector.pattern_size, corners_s, True)
+                    # 坐标轴（用缩放后内参）
+                    axis_len = detector.square_size * 3
+                    cv2.drawFrameAxes(small, K_small, intrinsics.dist_coeffs,
+                                      result['rvec'], result['tvec'], axis_len)
+                    # 重投影红点
+                    proj_pts, _ = cv2.projectPoints(
+                        detector.obj_pts,
+                        result['rvec'], result['tvec'],
+                        K_small, intrinsics.dist_coeffs,
+                    )
+                    for pt in proj_pts.reshape(-1, 2):
+                        cv2.circle(small, (int(pt[0]), int(pt[1])), 3, (0, 0, 255), -1)
+                    # 文字叠加
+                    t = result['tvec'].flatten()
+                    e = result['euler_zyx']
+                    err = result['reproj_err']
+                    err_color = (0, 255, 0) if err < 1.0 else (0, 200, 255) if err < args.reproj_threshold else (0, 0, 255)
+                    cv2.putText(small, f"t(mm): X={t[0]:.1f} Y={t[1]:.1f} Z={t[2]:.1f}",
+                                (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+                    cv2.putText(small, f"Euler(ZYX): {e[0]:.2f} {e[1]:.2f} {e[2]:.2f}",
+                                (10, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+                    cv2.putText(small, f"reproj={err:.2f}px {'OK' if err < args.reproj_threshold else 'TOO HIGH'}",
+                                (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.5, err_color, 1)
+                else:
+                    cv2.putText(small, "NO CHESSBOARD", (10, 20),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+                tcp_str = f"TCP: {wp[0]:.1f},{wp[1]:.1f},{wp[2]:.1f}"
+                cv2.putText(small, f"[{i+1}/{total}] saved:{saved_count} skip:{skipped_detect+skipped_reproj+skipped_move} | {tcp_str}",
+                            (10, small.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (200, 200, 200), 1)
+                cv2.imshow(win, small)
+                key = cv2.waitKey(1) & 0xFF
+                if key in (ord('q'), 27):
+                    _stop_requested = True
+                    logger.warning("用户按 q 退出")
+                    break
+
             if result is None:
                 logger.warning("[%02d] 棋盘格未检测到，跳过", i + 1)
                 skipped_detect += 1
@@ -350,8 +485,10 @@ def main():
         # 回 home
         if not _stop_requested and home_pose is not None:
             logger.info("返回 Home 位姿...")
-            move_direct(robot, home_pose, timeout=args.move_timeout)
+            move_with_display(robot, home_pose, timeout=args.move_timeout)
 
+        if show_display:
+            cv2.destroyAllWindows()
         camera.close()
         robot.disconnect()
 

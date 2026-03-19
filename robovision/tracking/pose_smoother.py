@@ -189,6 +189,8 @@ class MarkerPoseSmoother:
             t_m2c = tvec_m2c.flatten()
             status = 'HOLD'
             method_tag = 'HOLD'
+            rot_alpha = 0.0
+            trans_alpha = 0.0
         else:
             self._update_velocity(t_m2c)
             if anomaly_level == 'WARN':

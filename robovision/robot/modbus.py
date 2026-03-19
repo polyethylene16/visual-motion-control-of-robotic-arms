@@ -142,13 +142,13 @@ class ModbusRobot(RobotBase):
         if ret != 0:
             logger.warning("move_linear 指令下发失败 (ret=%d)", ret)
             return False
-        time.sleep(0.1)  # 等运动启动
+        time.sleep(0.05)  # 等运动启动
         start = time.time()
         while time.time() - start < timeout:
             status = self.get_status()
             if status == 0:
                 return True
-            time.sleep(0.1)
+            time.sleep(0.05)
         logger.warning("move_and_wait 超时 (%.1fs)", timeout)
         return False
 
