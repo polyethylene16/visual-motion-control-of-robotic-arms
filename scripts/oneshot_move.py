@@ -342,41 +342,19 @@ def main():
                 if tcp is not None:
                     T_g2b_cur = pose_to_matrix(tcp)
 
-            # 先 resize 再画 OSD（在小图上画文字更快）
-            scale = 0.4
-            h_orig, w_orig = frame.shape[:2]
-            disp_w, disp_h = int(w_orig * scale), int(h_orig * scale)
-            vis = cv2.resize(frame, (disp_w, disp_h))
-
-            # 在小图上绘制检测结果（角点坐标需缩放）
-            if aruco_result:
-                for mid, data in aruco_result.items():
-                    corners = data.get('filtered_corners', data.get('raw_corners'))
-                    if corners is None:
-                        continue
-                    pts = (corners * scale).astype(np.int32)
-                    color = (0, 255, 0) if mid == target_id else (255, 200, 0)
-                    cv2.polylines(vis, [pts], True, color, 2)
-                    cx, cy = pts.mean(axis=0).astype(int)
-                    cv2.putText(vis, f"ID{mid}", (cx - 15, cy - 10),
-                                _FONT, 0.5, color, 1)
-                    # 显示位姿信息
-                    tvec = data['tvec_m2c'].flatten()
-                    euler = data.get('euler_m2c_zyx', [0, 0, 0])
-                    info = f"t=[{tvec[0]:.0f},{tvec[1]:.0f},{tvec[2]:.0f}] e=[{euler[0]:.1f},{euler[1]:.1f},{euler[2]:.1f}]"
-                    cv2.putText(vis, info, (cx - 60, cy + 15),
-                                _FONT, 0.35, color, 1)
-                    reproj = data.get('reproj_err', 0)
-                    status_tag = data.get('status', '?')
-                    method_tag = data.get('method', '?')
-                    cv2.putText(vis, f"{method_tag} rp={reproj:.2f} {status_tag}",
-                                (cx - 60, cy + 30), _FONT, 0.35, color, 1)
-
-            y = 30
+            # 在大图上绘制完整 ArUco 叠加（坐标轴、角点、位姿信息）
+            vis = draw_aruco_result(
+                frame, aruco_result, intrinsics,
+                robot_pose=tcp,
+                use_kalman=False,
+                robot_connected=robot_connected,
+            )
+            h_orig, w_orig = vis.shape[:2]
+            y = 35 + len(aruco_result) * 100 + 80
 
             if not target_data:
                 put_text(vis, f"ID{target_id} NOT DETECTED", y, (0, 0, 255))
-                y += 30
+                y += 40
 
             # 计算目标和误差
             T_g2b_target = None
@@ -412,34 +390,37 @@ def main():
                 else:
                     err_color = (0, 0, 255)
                 put_text(vis, f"Error: {display_trans:.2f} mm  {display_rot:.2f} deg", y, err_color)
-                y += 25
+                y += 30
                 if ref_trans_xyz is not None:
                     put_text(vis, f"  dX={ref_trans_xyz[0]:+.2f}  dY={ref_trans_xyz[1]:+.2f}  dZ={ref_trans_xyz[2]:+.2f} mm",
                              y, err_color)
-                    y += 22
+                    y += 28
 
                 if target_pose is not None:
                     put_text(vis, f"Target: X={target_pose[0]:.1f} Y={target_pose[1]:.1f} Z={target_pose[2]:.1f}",
                              y, (255, 200, 0))
-                    y += 22
+                    y += 28
                     put_text(vis, f"        Rx={target_pose[3]:.2f} Ry={target_pose[4]:.2f} Rz={target_pose[5]:.2f}",
                              y, (255, 200, 0))
-                    y += 25
+                    y += 30
             elif not ref_set:
                 put_text(vis, "Press r at ref position to set reference", y, (0, 165, 255))
-                y += 25
+                y += 30
 
             if moving:
                 put_text(vis, "MOVING...", y, (0, 100, 255))
-                y += 25
+                y += 30
 
             # 状态栏
             robot_str = "Robot:ON" if robot_connected else ("Robot:OFF(dry)" if args.no_robot else "Robot:OFF")
             ref_str = "Ref:SET" if ref_set else "Ref:NONE"
             status = f"ONESHOT | {ref_str} | {robot_str} | r=Ref m=Move q=Quit"
-            put_text(vis, status, disp_h - 15, (140, 140, 140))
+            put_text(vis, status, h_orig - 20, (140, 140, 140))
 
-            cv2.imshow(win, vis)
+            # resize 后显示
+            scale = 0.4
+            disp = cv2.resize(vis, (int(w_orig * scale), int(h_orig * scale)))
+            cv2.imshow(win, disp)
             key = cv2.waitKey(1) & 0xFF
 
             if key in (ord('q'), 27):
