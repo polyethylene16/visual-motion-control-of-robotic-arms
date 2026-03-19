@@ -27,6 +27,8 @@ import argparse
 import logging
 import os
 import sys
+import threading
+import time
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
@@ -287,45 +289,94 @@ def main():
     win = f"OneShot [{args.camera}] ID={target_id}"
     cv2.namedWindow(win, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(win, 1280, 720)
-    logger.info("就绪。r=设参考  m=一次到位  q=退出")
+
+    # ——— 后台检测线程 ———
+    det_lock = threading.Lock()       # 保护 latest_det / latest_det_frame
+    latest_det = {}                   # 最新检测结果
+    latest_det_frame = None           # 检测时使用的帧（用于叠加绘制）
+    stop_event = threading.Event()
+
+    def _detection_loop():
+        nonlocal latest_det, latest_det_frame
+        while not stop_event.is_set():
+            ok_d, frm = camera.read_frame()
+            if not ok_d or frm is None:
+                time.sleep(0.005)
+                continue
+            frm = frm.copy()
+            if use_raw:
+                gray = cv2.cvtColor(frm, cv2.COLOR_BGR2GRAY) if frm.ndim == 3 else frm
+                result = detect_raw(gray, raw_detector, valid_ids, marker_sizes, K, dist)
+            else:
+                result = detector.detect(frm)
+            with det_lock:
+                latest_det = result
+                latest_det_frame = frm
+
+    det_thread = threading.Thread(target=_detection_loop, daemon=True)
+    det_thread.start()
+    logger.info("就绪。r=设参考  m=一次到位  q=退出  (检测线程已启动)")
 
     try:
         while True:
-            # 读帧 + 检测
+            # 读实时帧用于显示
             ok, frame = camera.read_frame()
             if not ok or frame is None:
                 if cv2.waitKey(10) & 0xFF in (ord('q'), 27):
                     break
                 continue
 
-            if use_raw:
-                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
-                aruco_result = detect_raw(gray, raw_detector, valid_ids, marker_sizes, K, dist)
-            else:
-                aruco_result = detector.detect(frame)
+            # 非阻塞获取最新检测结果
+            with det_lock:
+                aruco_result = latest_det
             target_data = aruco_result.get(target_id)
 
             # 获取机械臂 TCP
             tcp = None
             T_g2b_cur = None
             if robot_connected:
-                tcp = robot.get_tcp_pose()
+                try:
+                    tcp = robot.get_tcp_pose()
+                except Exception:
+                    pass
                 if tcp is not None:
                     T_g2b_cur = pose_to_matrix(tcp)
 
-            # 绘制 ArUco 叠加层
-            vis = draw_aruco_result(
-                frame, aruco_result, intrinsics,
-                robot_pose=tcp,
-                use_kalman=False,
-                robot_connected=robot_connected,
-            )
-            h, w = vis.shape[:2]
-            y = 35 + len(aruco_result) * 100 + 80
+            # 先 resize 再画 OSD（在小图上画文字更快）
+            scale = 0.4
+            h_orig, w_orig = frame.shape[:2]
+            disp_w, disp_h = int(w_orig * scale), int(h_orig * scale)
+            vis = cv2.resize(frame, (disp_w, disp_h))
+
+            # 在小图上绘制检测结果（角点坐标需缩放）
+            if aruco_result:
+                for mid, data in aruco_result.items():
+                    corners = data.get('filtered_corners', data.get('raw_corners'))
+                    if corners is None:
+                        continue
+                    pts = (corners * scale).astype(np.int32)
+                    color = (0, 255, 0) if mid == target_id else (255, 200, 0)
+                    cv2.polylines(vis, [pts], True, color, 2)
+                    cx, cy = pts.mean(axis=0).astype(int)
+                    cv2.putText(vis, f"ID{mid}", (cx - 15, cy - 10),
+                                _FONT, 0.5, color, 1)
+                    # 显示位姿信息
+                    tvec = data['tvec_m2c'].flatten()
+                    euler = data.get('euler_m2c_zyx', [0, 0, 0])
+                    info = f"t=[{tvec[0]:.0f},{tvec[1]:.0f},{tvec[2]:.0f}] e=[{euler[0]:.1f},{euler[1]:.1f},{euler[2]:.1f}]"
+                    cv2.putText(vis, info, (cx - 60, cy + 15),
+                                _FONT, 0.35, color, 1)
+                    reproj = data.get('reproj_err', 0)
+                    status_tag = data.get('status', '?')
+                    method_tag = data.get('method', '?')
+                    cv2.putText(vis, f"{method_tag} rp={reproj:.2f} {status_tag}",
+                                (cx - 60, cy + 30), _FONT, 0.35, color, 1)
+
+            y = 30
 
             if not target_data:
                 put_text(vis, f"ID{target_id} NOT DETECTED", y, (0, 0, 255))
-                y += 40
+                y += 30
 
             # 计算目标和误差
             T_g2b_target = None
@@ -361,37 +412,34 @@ def main():
                 else:
                     err_color = (0, 0, 255)
                 put_text(vis, f"Error: {display_trans:.2f} mm  {display_rot:.2f} deg", y, err_color)
-                y += 30
+                y += 25
                 if ref_trans_xyz is not None:
                     put_text(vis, f"  dX={ref_trans_xyz[0]:+.2f}  dY={ref_trans_xyz[1]:+.2f}  dZ={ref_trans_xyz[2]:+.2f} mm",
                              y, err_color)
-                    y += 28
+                    y += 22
 
                 if target_pose is not None:
                     put_text(vis, f"Target: X={target_pose[0]:.1f} Y={target_pose[1]:.1f} Z={target_pose[2]:.1f}",
                              y, (255, 200, 0))
-                    y += 28
+                    y += 22
                     put_text(vis, f"        Rx={target_pose[3]:.2f} Ry={target_pose[4]:.2f} Rz={target_pose[5]:.2f}",
                              y, (255, 200, 0))
-                    y += 30
+                    y += 25
             elif not ref_set:
                 put_text(vis, "Press r at ref position to set reference", y, (0, 165, 255))
-                y += 30
+                y += 25
 
             if moving:
                 put_text(vis, "MOVING...", y, (0, 100, 255))
-                y += 30
+                y += 25
 
             # 状态栏
             robot_str = "Robot:ON" if robot_connected else ("Robot:OFF(dry)" if args.no_robot else "Robot:OFF")
             ref_str = "Ref:SET" if ref_set else "Ref:NONE"
             status = f"ONESHOT | {ref_str} | {robot_str} | r=Ref m=Move q=Quit"
-            put_text(vis, status, h - 20, (140, 140, 140))
+            put_text(vis, status, disp_h - 15, (140, 140, 140))
 
-            # 显示
-            scale = 0.4
-            disp = cv2.resize(vis, (int(w * scale), int(h * scale)))
-            cv2.imshow(win, disp)
+            cv2.imshow(win, vis)
             key = cv2.waitKey(1) & 0xFF
 
             if key in (ord('q'), 27):
@@ -464,6 +512,8 @@ def main():
                                         *new_tcp)
 
     finally:
+        stop_event.set()
+        det_thread.join(timeout=2.0)
         cv2.destroyAllWindows()
         if camera is not None:
             camera.close()
