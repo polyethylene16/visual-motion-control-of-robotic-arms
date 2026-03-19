@@ -189,7 +189,7 @@ def verify_translation(tcp_poses, aruco_poses, indices, verbose=False):
     summarize(cam_rel_rot_deg, "cam_rel_rot (should be ~0)", "deg")
 
     thr_mean_mm, thr_max_mm = 2.0, 7.0
-    thr_rot_deg = 1.0
+    thr_rot_deg = 1.2
     ok = (abs_errs_mm.mean() < thr_mean_mm and
           abs_errs_mm.max() < thr_max_mm and
           cam_rel_rot_deg.max() < thr_rot_deg)

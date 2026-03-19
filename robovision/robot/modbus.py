@@ -111,6 +111,11 @@ class ModbusRobot(RobotBase):
         self._ensure_driver()
         return self._driver.arm_get_coord_sys()
 
+    def set_speed(self, speed: int) -> int:
+        """设置坐标系运动速度 (0~100%)。"""
+        self._ensure_driver()
+        return self._driver.arm_set_coord_speed(speed)
+
     def move_linear(self, target) -> int:
         """笛卡尔直线运动。target: CartesianPose 实例。"""
         self._ensure_driver()

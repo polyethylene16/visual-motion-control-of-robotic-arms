@@ -124,8 +124,8 @@ class ArucoDetector:
             reproj_max_px=detection_cfg.reproj_max_px,
             angle_warn_deg=detection_cfg.angle_jump_warn_deg,
             angle_max_deg=detection_cfg.angle_jump_max_deg,
-            trans_warn_m=detection_cfg.trans_jump_warn_m,
-            trans_max_m=detection_cfg.trans_jump_max_m,
+            trans_warn_mm=detection_cfg.trans_jump_warn_mm,
+            trans_max_mm=detection_cfg.trans_jump_max_mm,
             motion_thresh_mult=detection_cfg.motion_threshold_multiplier,
             anomaly_confirm=detection_cfg.anomaly_confirm_frames,
         )

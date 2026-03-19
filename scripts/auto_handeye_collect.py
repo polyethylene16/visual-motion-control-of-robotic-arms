@@ -333,7 +333,7 @@ def main():
                 continue
 
             # 保存
-            board_writer.write(result['pose_m'])
+            board_writer.write(result['pose_mm'])
             robot_writer.write(tcp)
             saved_count += 1
 

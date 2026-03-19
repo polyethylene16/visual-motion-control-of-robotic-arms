@@ -22,7 +22,7 @@ MAX_STEP_ROT_DEG = 5.0
 GAIN_MIN = 0.05
 GAIN_MAX = 1.0
 GAIN_STEP = 0.05
-DEFAULT_GAIN = 0.3
+DEFAULT_GAIN = 0.1
 MOVE_TIMEOUT = 30.0
 
 
@@ -76,6 +76,27 @@ def compute_pose_error(T_g2b_cur, T_g2b_target):
     trans_err = float(np.linalg.norm(T_delta[:3, 3]))
     rot_err = rotation_angle_deg(np.eye(3), T_delta[:3, :3])
     return trans_err, rot_err
+
+
+def compute_pose_error_in_frame(T_g2b_cur, T_g2b_ref):
+    """
+    计算当前 TCP 相对于参考 TCP 的误差，分解到参考坐标系的 x/y/z 轴。
+
+    Returns:
+        trans_xyz: ndarray (3,) — 参考坐标系下 [dx, dy, dz] (mm)
+        trans_norm: float — 平移误差范数 (mm)
+        rot_err: float — 旋转误差 (deg)
+    """
+    R_ref = T_g2b_ref[:3, :3]
+    t_diff_base = T_g2b_cur[:3, 3] - T_g2b_ref[:3, 3]
+    trans_xyz = R_ref.T @ t_diff_base
+
+    trans_norm = float(np.linalg.norm(trans_xyz))
+
+    R_delta = R_ref.T @ T_g2b_cur[:3, :3]
+    rot_err = rotation_angle_deg(np.eye(3), R_delta)
+
+    return trans_xyz, trans_norm, rot_err
 
 
 def check_step_safety(step_trans, step_rot):

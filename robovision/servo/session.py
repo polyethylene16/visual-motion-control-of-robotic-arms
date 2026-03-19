@@ -38,11 +38,9 @@ class ServoSession:
         self.intrinsics = None
         self.T_c2g = None
         self.T_aruco2cam_ref = None
-        self.ref_corners = None
+        self.T_g2b_ref = None
         self.target_id = getattr(args, 'target_marker', 1)
         self.no_robot = getattr(args, 'no_robot', False)
-        self._reproj_warn_px = 8.0
-        self._reproj_max_px = 20.0
 
     def setup(self):
         """初始化所有资源。"""
@@ -51,8 +49,6 @@ class ServoSession:
         marker_cfg = cfg.get_marker()
         detection_cfg = cfg.get_detection()
         robot_cfg = cfg.get_robot(driver=args.robot_driver)
-        self._reproj_warn_px = detection_cfg.reproj_warn_px
-        self._reproj_max_px = detection_cfg.reproj_max_px
 
         # 手眼标定
         self.T_c2g = load_hand_eye_result(args.hand_eye)
@@ -68,13 +64,28 @@ class ServoSession:
         else:
             logger.info("参考位姿文件不存在，移到参考位置后按 r 键保存")
 
+        # 参考 TCP
+        tcp_ref_path = args.aruco_ref.replace('aruco_pose_ref', 'tcp_ref')
+        if os.path.isfile(tcp_ref_path):
+            tcp_ref_pose = load_pose_file(tcp_ref_path)[-1]
+            self.T_g2b_ref = pose_to_matrix(tcp_ref_pose)
+            logger.info("参考 TCP 已加载: t=[%.2f, %.2f, %.2f] mm", *tcp_ref_pose[:3])
+
         # 机械臂
         if not self.no_robot:
             if args.robot_ip:
                 robot_cfg.ip = args.robot_ip
             self.robot = build_robot(robot_cfg)
             self.robot_connected = self.robot.connect()
-            if not self.robot_connected:
+            if self.robot_connected:
+                # 设置速度 2% 和法兰坐标系
+                if hasattr(self.robot, 'set_speed'):
+                    ret = self.robot.set_speed(2)
+                    logger.info("速度设置 → 2%%: %s", "OK" if ret == 0 else f"失败({ret})")
+                if hasattr(self.robot, 'set_coord_sys'):
+                    ret = self.robot.set_coord_sys(0)
+                    logger.info("坐标系设置 → 0(法兰): %s", "OK" if ret == 0 else f"失败({ret})")
+            else:
                 logger.warning("机械臂连接失败")
         else:
             logger.info("--no-robot 模式：不连接机械臂，仅计算")
@@ -118,19 +129,38 @@ class ServoSession:
             robot_connected=self.robot_connected,
         )
 
-    def set_reference(self, target_data):
-        """记录当前 ArUco 位姿为参考。"""
+    def set_reference(self, target_data, T_g2b_cur=None):
+        """记录当前 ArUco 位姿为参考，同时保存 TCP 参考。"""
         if target_data is None:
             logger.warning("未检测到 ID%d，无法保存参考", self.target_id)
             return False
         self.T_aruco2cam_ref = aruco_to_matrix(target_data)
-        corners = target_data.get('filtered_corners')
-        self.ref_corners = corners.copy() if corners is not None else None
         ref_pose_vec = matrix_to_pose(self.T_aruco2cam_ref)
         os.makedirs(os.path.dirname(self.args.aruco_ref) or '.', exist_ok=True)
         save_pose_file(self.args.aruco_ref, np.array([ref_pose_vec]))
         logger.info("参考位姿已保存: t=[%.2f, %.2f, %.2f] mm", *ref_pose_vec[:3])
+
+        if T_g2b_cur is not None:
+            self.T_g2b_ref = T_g2b_cur
+            tcp_ref_path = self.args.aruco_ref.replace('aruco_pose_ref', 'tcp_ref')
+            tcp_pose_vec = matrix_to_pose(T_g2b_cur)
+            save_pose_file(tcp_ref_path, np.array([tcp_pose_vec]))
+            logger.info("参考 TCP 已保存: t=[%.2f, %.2f, %.2f] mm", *tcp_pose_vec[:3])
+
         return True
+
+    def compute_ref_error(self, T_g2b_cur):
+        """
+        计算当前 TCP 与参考 TCP 的误差，分解到参考坐标系。
+
+        Returns:
+            (trans_xyz, trans_norm, rot_err) 或 (None, None, None)
+            trans_xyz: ndarray (3,) — 参考坐标系下 [dx, dy, dz] (mm)
+        """
+        if self.T_g2b_ref is None or T_g2b_cur is None:
+            return None, None, None
+        from robovision.servo.core import compute_pose_error_in_frame
+        return compute_pose_error_in_frame(T_g2b_cur, self.T_g2b_ref)
 
     def compute_target(self, target_data, tcp, T_g2b_cur=None):
         """
@@ -154,66 +184,6 @@ class ServoSession:
         )
         trans_err, rot_err = compute_pose_error(T_g2b_cur, T_g2b_target)
         return T_g2b_target, trans_err, rot_err
-
-    def evaluate_target_quality(self, target_data):
-        """
-        评估当前检测结果是否适合用于伺服。
-
-        Returns:
-            dict:
-              - level: 'OK' | 'WARN' | 'REJECT'
-              - allow_control: 是否允许计算/显示控制目标
-              - allow_manual_move: 是否允许手动 PBVS 执行一步
-              - allow_auto_move: 是否允许自动 PBVS 执行一步
-              - reason: 简短原因字符串
-        """
-        if target_data is None:
-            return {
-                'level': 'REJECT',
-                'allow_control': False,
-                'allow_manual_move': False,
-                'allow_auto_move': False,
-                'reason': f"未检测到 ID{self.target_id}",
-            }
-
-        status = str(target_data.get('status', 'OK')).upper()
-        method = str(target_data.get('method', ''))
-        reproj = float(target_data.get('reproj_err', 0.0))
-
-        if status == 'HOLD' or 'HOLD' in method:
-            return {
-                'level': 'REJECT',
-                'allow_control': False,
-                'allow_manual_move': False,
-                'allow_auto_move': False,
-                'reason': f"目标位姿处于 HOLD ({method or status})",
-            }
-
-        if reproj > self._reproj_max_px:
-            return {
-                'level': 'REJECT',
-                'allow_control': False,
-                'allow_manual_move': False,
-                'allow_auto_move': False,
-                'reason': f"reproj={reproj:.2f}px 超过上限 {self._reproj_max_px:.1f}px",
-            }
-
-        if status == 'WARN' or '!' in method or reproj > self._reproj_warn_px:
-            return {
-                'level': 'WARN',
-                'allow_control': True,
-                'allow_manual_move': True,
-                'allow_auto_move': False,
-                'reason': f"目标质量告警: {method or status}, reproj={reproj:.2f}px",
-            }
-
-        return {
-            'level': 'OK',
-            'allow_control': True,
-            'allow_manual_move': True,
-            'allow_auto_move': True,
-            'reason': f"目标质量正常: {method or status}, reproj={reproj:.2f}px",
-        }
 
     def close(self):
         """清理资源。"""

@@ -173,7 +173,7 @@ def work_thread(cam=0):
                 raw_image = numpy_image.copy()
                 detector.detect(numpy_image, draw=True)
 
-                scale_percent = 50  # 缩放比例
+                scale_percent = 30  # 缩放比例
                 width = int(numpy_image.shape[1] * scale_percent / 100)
                 height = int(numpy_image.shape[0] * scale_percent / 100)
                 dim = (width, height)

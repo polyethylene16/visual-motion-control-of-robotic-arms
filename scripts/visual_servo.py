@@ -38,10 +38,12 @@ if _ROOT not in sys.path:
 
 import cv2
 
+from robovision.geometry.transforms import matrix_to_pose
 from robovision.servo.core import (
     DEFAULT_GAIN, GAIN_MIN, GAIN_MAX, GAIN_STEP,
+    compute_step_pose, check_step_safety, execute_move,
 )
-from robovision.servo.runner import build_frame_state, render_frame, run_pbvs_step
+from robovision.servo.osd import put_text, draw_servo_status, draw_status_bar
 from robovision.servo.session import ServoSession
 
 logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(name)s: %(message)s')
@@ -93,14 +95,43 @@ def main():
 
     try:
         while True:
-            state = build_frame_state(session)
-            if state.frame is None:
+            frame, aruco_result, target_data, tcp, T_g2b_cur = session.read_and_detect()
+            if frame is None:
                 if cv2.waitKey(10) & 0xFF in (ord('q'), 27):
                     break
                 continue
 
-            disp = render_frame(session, state, gain, moving, step_history,
-                                "r=Ref m=Move +/-=Gain q=Quit")
+            vis = session.draw_aruco(frame, aruco_result, tcp)
+            h, w = vis.shape[:2]
+            y = 35 + len(aruco_result) * 100 + 80
+
+            if not target_data:
+                put_text(vis, f"ID{session.target_id} NOT DETECTED", y, (0, 0, 255))
+                y += 40
+
+            # 计算目标和误差
+            T_g2b_target, trans_err, rot_err = session.compute_target(target_data, tcp, T_g2b_cur)
+            target_pose = matrix_to_pose(T_g2b_target) if T_g2b_target is not None else None
+
+            if T_g2b_target is None and target_data is not None and args.no_robot:
+                put_text(vis, "ArUco detected (no-robot mode)", y, (0, 200, 0))
+                y += 30
+
+            # 优先用参考 TCP 误差显示
+            ref_trans_xyz, ref_trans_err, ref_rot_err = session.compute_ref_error(T_g2b_cur)
+            display_trans = ref_trans_err if ref_trans_err is not None else trans_err
+            display_rot = ref_rot_err if ref_rot_err is not None else rot_err
+
+            # OSD
+            y = draw_servo_status(vis, y, gain, display_trans, display_rot, target_pose,
+                                  moving, step_history, ref_set=session.ref_set,
+                                  trans_xyz=ref_trans_xyz)
+            draw_status_bar(vis, session.ref_set, session.robot_status_str, gain,
+                            "r=Ref m=Move +/-=Gain q=Quit")
+
+            # 显示
+            scale = 0.4
+            disp = cv2.resize(vis, (int(w * scale), int(h * scale)))
             cv2.imshow(win, disp)
             key = cv2.waitKey(1) & 0xFF
 
@@ -108,7 +139,7 @@ def main():
                 break
 
             elif key == ord('r'):
-                if session.set_reference(state.target_data):
+                if session.set_reference(target_data, T_g2b_cur):
                     step_history.clear()
 
             elif key == ord('+') or key == ord('='):
@@ -123,14 +154,32 @@ def main():
                 if moving:
                     logger.warning("运动中，请等待完成")
                     continue
-                moving = True
-                ok, reason, trans_err, rot_err = run_pbvs_step(
-                    session, state, gain, no_robot=args.no_robot)
-                moving = False
-                if not ok:
+                if T_g2b_target is None:
+                    logger.warning("无法计算目标（检查参考位姿/ArUco检测/机械臂连接）")
+                    continue
+
+                T_step, step_trans, step_rot = compute_step_pose(T_g2b_cur, T_g2b_target, gain)
+                step_pose = matrix_to_pose(T_step)
+
+                logger.info("步进计算: 平移=%.2f mm, 旋转=%.2f deg (gain=%.2f)",
+                            step_trans, step_rot, gain)
+                logger.info("  目标 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                            *step_pose)
+
+                safe, reason = check_step_safety(step_trans, step_rot)
+                if not safe:
                     logger.warning(reason)
-                elif trans_err is not None and rot_err is not None:
+                    continue
+
+                if args.no_robot:
+                    logger.info("[DRY RUN] 不执行运动")
                     step_history.append((trans_err, rot_err))
+                else:
+                    moving = True
+                    ok = execute_move(session.robot, step_pose)
+                    moving = False
+                    if ok:
+                        step_history.append((trans_err, rot_err))
 
     finally:
         session.close()

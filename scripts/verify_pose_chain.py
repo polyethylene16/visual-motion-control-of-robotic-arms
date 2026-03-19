@@ -55,7 +55,7 @@ def parse_args():
     parser.add_argument('--hand-eye', type=str,
                         default='data/handeye/hand_eye_result.txt',
                         help='手眼标定结果文件（4x4 矩阵，cam2gripper）')
-    parser.add_argument('--marker-id', type=int, default=0,
+    parser.add_argument('--marker-id', type=int, default=1,
                         help='Marker ID，仅用于日志提示（默认 0）')
     parser.add_argument('-v', '--verbose', action='store_true',
                         help='打印每一对的详细误差')
@@ -97,16 +97,20 @@ def main():
     logger.info("数据量：%d 组，将生成 %d 对全组合", N, N * (N - 1) // 2)
 
     # ——— 全组合验证 ———
-    trans_errors = []   # mm
+    x_errors = []       # mm, 基座 X 轴误差（带符号）
+    y_errors = []       # mm, 基座 Y 轴误差（带符号）
+    z_errors = []       # mm, 基座 Z 轴误差（带符号）
     rot_errors = []     # deg
     pair_indices = []    # (i, j) for each pair
 
     # 逐点误差累加器
-    point_t_errors = [[] for _ in range(N)]  # point_t_errors[k] = list of t_err involving k
+    point_x_errors = [[] for _ in range(N)]
+    point_y_errors = [[] for _ in range(N)]
+    point_z_errors = [[] for _ in range(N)]
     point_r_errors = [[] for _ in range(N)]
 
     # 逐点预测 TCP 累加器（用 i 预测 j 时，记录 j 的预测值）
-    point_preds = [[] for _ in range(N)]  # point_preds[k] = list of predicted (x,y,z) in m
+    point_preds = [[] for _ in range(N)]  # point_preds[k] = list of predicted (x,y,z,rx,ry,rz)
 
     pair_idx = 0
     for i in range(N):
@@ -132,15 +136,24 @@ def main():
                 cam_from_target_new=T_arc_i,
             )
 
-            t_err = np.linalg.norm(T_tcp_j_pred[:3, 3] - T_tcp_j_actual[:3, 3])
+            diff = T_tcp_j_pred[:3, 3] - T_tcp_j_actual[:3, 3]
+            x_err = diff[0]
+            y_err = diff[1]
+            z_err = diff[2]
             r_err = rotation_angle_deg(T_tcp_j_pred[:3, :3], T_tcp_j_actual[:3, :3])
-            trans_errors.append(t_err)
+            x_errors.append(x_err)
+            y_errors.append(y_err)
+            z_errors.append(z_err)
             rot_errors.append(r_err)
             pair_indices.append((i, j))
 
             # 累加到两端点
-            point_t_errors[i].append(t_err)
-            point_t_errors[j].append(t_err)
+            point_x_errors[i].append(abs(x_err))
+            point_x_errors[j].append(abs(x_err))
+            point_y_errors[i].append(abs(y_err))
+            point_y_errors[j].append(abs(y_err))
+            point_z_errors[i].append(abs(z_err))
+            point_z_errors[j].append(abs(z_err))
             point_r_errors[i].append(r_err)
             point_r_errors[j].append(r_err)
 
@@ -152,21 +165,34 @@ def main():
                 pair_idx += 1
                 pred_j = matrix_to_pose(T_tcp_j_pred)
                 actual_j = tcp_poses[j]
-                print(f"[{pair_idx:03d}] ({i}->{j})  t_err={t_err:.3f}mm  r_err={r_err:.4f}°")
+                print(f"[{pair_idx:03d}] ({i}->{j})  "
+                      f"Δx={x_err:+.3f}  Δy={y_err:+.3f}  Δz={z_err:+.3f}mm  "
+                      f"r_err={r_err:.4f}°")
                 print(f"       真值  ={_fmt_pose(actual_j)}")
                 print(f"       预测  ={_fmt_pose(pred_j)}")
 
-    trans_errors = np.array(trans_errors)
+    x_errors = np.array(x_errors)
+    y_errors = np.array(y_errors)
+    z_errors = np.array(z_errors)
     rot_errors = np.array(rot_errors)
-    n_pairs = len(trans_errors)
+    n_pairs = len(x_errors)
 
     if args.verbose:
         print()
 
     # ——— 逐点平均误差 + 真值 vs 预测均值 ———
-    point_t_means = np.array([np.mean(e) for e in point_t_errors])
+    point_x_means = np.array([np.mean(e) for e in point_x_errors])
+    point_y_means = np.array([np.mean(e) for e in point_y_errors])
+    point_z_means = np.array([np.mean(e) for e in point_z_errors])
     point_r_means = np.array([np.mean(e) for e in point_r_errors])
-    worst_idx = int(np.argmax(point_t_means))
+    # 综合平移误差 = sqrt(x^2 + y^2 + z^2) 的均值
+    point_total_means = np.array([
+        np.mean(np.sqrt(np.array(point_x_errors[k])**2 +
+                        np.array(point_y_errors[k])**2 +
+                        np.array(point_z_errors[k])**2))
+        for k in range(N)
+    ])
+    worst_idx = int(np.argmax(point_total_means))
 
     print("【逐点平均误差】")
     for k in range(N):
@@ -176,8 +202,9 @@ def main():
         pred_mean = pred_arr.mean(axis=0)
         t_diff_mm = pred_mean[:3] - actual_k[:3]
         r_diff_deg = pred_mean[3:] - actual_k[3:]
-        print(f"  #{k}:  t_mean={point_t_means[k]:.3f}mm  r_mean={point_r_means[k]:.4f}°  "
-              f"(参与 {len(point_t_errors[k])} 对){marker}")
+        print(f"  #{k}:  |Δx|={point_x_means[k]:.3f}  |Δy|={point_y_means[k]:.3f}  "
+              f"|Δz|={point_z_means[k]:.3f}mm  r_mean={point_r_means[k]:.4f}°  "
+              f"(参与 {len(point_x_errors[k])} 对){marker}")
         print(f"       真值  ={_fmt_pose(actual_k)}")
         print(f"       预测  ={_fmt_pose(pred_mean)}"
               f"  Δ=({t_diff_mm[0]:+6.2f},{t_diff_mm[1]:+6.2f},{t_diff_mm[2]:+6.2f})mm"
@@ -185,23 +212,37 @@ def main():
     print()
 
     # ——— 输出统计 ———
+    abs_x = np.abs(x_errors)
+    abs_y = np.abs(y_errors)
+    abs_z = np.abs(z_errors)
+    total_t = np.sqrt(x_errors**2 + y_errors**2 + z_errors**2)
+
+    def _stat_block(name, arr, fmt=".3f"):
+        return [
+            f"【{name}】",
+            f"  均值:   {arr.mean():>8{fmt}}",
+            f"  中位数: {np.median(arr):>8{fmt}}",
+            f"  最大值: {arr.max():>8{fmt}}",
+            f"  标准差: {arr.std():>8{fmt}}",
+        ]
+
     lines = [
         "=" * 60,
         f"  全链路精度验证 — Marker ID {args.marker_id}",
         f"  数据量: {N} 组  |  配对数: {n_pairs}",
         "=" * 60,
         "",
-        "【平移误差 (mm)】",
-        f"  均值:   {trans_errors.mean():>8.3f}",
-        f"  中位数: {np.median(trans_errors):>8.3f}",
-        f"  最大值: {trans_errors.max():>8.3f}",
-        f"  标准差: {trans_errors.std():>8.3f}",
+        *_stat_block("X 轴误差 (mm)", abs_x),
         "",
-        "【旋转误差 (°)】",
-        f"  均值:   {rot_errors.mean():>8.4f}",
-        f"  中位数: {np.median(rot_errors):>8.4f}",
-        f"  最大值: {rot_errors.max():>8.4f}",
-        f"  标准差: {rot_errors.std():>8.4f}",
+        *_stat_block("Y 轴误差 (mm)", abs_y),
+        "",
+        *_stat_block("Z 轴误差 (mm)", abs_z),
+        "",
+        *_stat_block("总平移误差 (mm)", total_t),
+        "",
+        *_stat_block("旋转误差 (°)", rot_errors, fmt=".4f"),
+        "",
+        f"  偏差方向 (mm):  X={x_errors.mean():+.3f}  Y={y_errors.mean():+.3f}  Z={z_errors.mean():+.3f}",
         "",
         "说明：误差反映手眼标定 + ArUco 检测的联合精度",
         "=" * 60,

@@ -43,7 +43,7 @@ class MarkerPoseSmoother:
         trans_alpha_normal: 正常状态平移 EMA 步长
         trans_alpha_cautious: 警告状态平移 EMA 步长
         velocity_window: 速度估计滑动窗口大小
-        motion_threshold: 判定为运动状态的速度阈值（米/帧）
+        motion_threshold: 判定为运动状态的速度阈值（毫米/帧）
         reproj_warn_px: 重投影误差警告阈值（像素）
         reproj_max_px: 重投影误差拒绝阈值（像素）
         angle_warn_deg: 角度跳变警告阈值（度）

@@ -27,7 +27,7 @@ pose_smoother:
 
   # 速度估计窗口大小
   velocity_window_size: 5
-  motion_threshold: 0.005  # 判定为运动状态的速度阈值（米/帧）
+  motion_threshold: 5.0  # 判定为运动状态的速度阈值（毫米/帧）
 
 anomaly_gate:
   # 重投影误差阈值（像素）
@@ -38,9 +38,9 @@ anomaly_gate:
   angle_jump_warn_deg: 15.0
   angle_jump_max_deg: 40.0
 
-  # 平移跳变阈值（米）
-  trans_jump_warn_m: 0.03
-  trans_jump_max_m: 0.12
+  # 平移跳变阈值（毫米）
+  trans_jump_warn_mm: 30.0
+  trans_jump_max_mm: 120.0
 
   # 运动状态下阈值倍数
   motion_threshold_multiplier: 2.0

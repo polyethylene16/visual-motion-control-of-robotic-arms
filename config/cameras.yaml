@@ -75,6 +75,23 @@ cameras:
       width: 3840
       height: 2160
 
+  # 海康威视工业相机 - MV-CU200-20GM（2000万，待标定）
+  hikvision_20mp:
+    type: hikvision
+    intrinsics:
+      # 待标定，先用占位值
+      camera_matrix:
+        - [5799.01, 0.0, 2617.93]
+        - [0.0, 5801.54, 1936.51]
+        - [0.0, 0.0, 1.0]
+      dist_coeffs: [-0.106297, 0.0998838, -0.000686307, 0.00143751, 0.146826]
+      width: 5120
+      height: 3840
+    network:
+      iface: eth1
+      local_ip: "192.168.1.100/24"
+      target_ip: "192.168.1.64"
+
   # Mech-Eye 3D 相机
   # 来源: aruco_pose_from_mech_image_folder_multi_aruco.py
   mecheye:

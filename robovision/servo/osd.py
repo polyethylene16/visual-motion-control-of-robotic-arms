@@ -20,9 +20,12 @@ def put_text(img, text, y, color=(200, 200, 200)):
 
 def draw_servo_status(vis, y, gain, trans_err, rot_err, target_pose,
                       moving, step_history, ref_set=True, auto_mode=False,
-                      auto_step=0, auto_max_steps=0):
+                      auto_step=0, auto_max_steps=0, trans_xyz=None):
     """
     绘制伺服状态 OSD 块。
+
+    Args:
+        trans_xyz: ndarray (3,) — 参考坐标系下 [dx, dy, dz] (mm)，可选
 
     Returns:
         new_y: 绘制结束后的 y 坐标
@@ -42,6 +45,12 @@ def draw_servo_status(vis, y, gain, trans_err, rot_err, target_pose,
             err_color = (0, 0, 255)
         put_text(vis, f"Error: {trans_err:.2f} mm  {rot_err:.2f} deg", y, err_color)
         y += 30
+
+        # 参考坐标系下分轴误差
+        if trans_xyz is not None:
+            put_text(vis, f"  dX={trans_xyz[0]:+.2f}  dY={trans_xyz[1]:+.2f}  dZ={trans_xyz[2]:+.2f} mm",
+                     y, err_color)
+            y += 28
 
         # 目标 TCP
         if target_pose is not None:

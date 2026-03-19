@@ -138,14 +138,14 @@ class DetectionConfig:
     trans_ema_alpha_normal: float = 0.40
     trans_ema_alpha_cautious: float = 0.15
     velocity_window_size: int = 5
-    motion_threshold: float = 0.005
+    motion_threshold: float = 5.0
     # Anomaly gate
     reproj_warn_px: float = 8.0
     reproj_max_px: float = 20.0
     angle_jump_warn_deg: float = 15.0
     angle_jump_max_deg: float = 40.0
-    trans_jump_warn_m: float = 0.03
-    trans_jump_max_m: float = 0.12
+    trans_jump_warn_mm: float = 30.0
+    trans_jump_max_mm: float = 120.0
     motion_threshold_multiplier: float = 2.0
     anomaly_confirm_frames: int = 3
 
@@ -287,13 +287,13 @@ class Config:
             trans_ema_alpha_normal=pd.get('trans_ema_alpha_normal', 0.40),
             trans_ema_alpha_cautious=pd.get('trans_ema_alpha_cautious', 0.15),
             velocity_window_size=pd.get('velocity_window_size', 5),
-            motion_threshold=pd.get('motion_threshold', 0.005),
+            motion_threshold=pd.get('motion_threshold', 5.0),
             reproj_warn_px=ad.get('reproj_warn_px', 8.0),
             reproj_max_px=ad.get('reproj_max_px', 20.0),
             angle_jump_warn_deg=ad.get('angle_jump_warn_deg', 15.0),
             angle_jump_max_deg=ad.get('angle_jump_max_deg', 40.0),
-            trans_jump_warn_m=ad.get('trans_jump_warn_m', 0.03),
-            trans_jump_max_m=ad.get('trans_jump_max_m', 0.12),
+            trans_jump_warn_mm=ad.get('trans_jump_warn_mm', 30.0),
+            trans_jump_max_mm=ad.get('trans_jump_max_mm', 120.0),
             motion_threshold_multiplier=ad.get('motion_threshold_multiplier', 2.0),
             anomaly_confirm_frames=ad.get('anomaly_confirm_frames', 3),
         )

@@ -80,11 +80,11 @@ class ChessboardDetector:
             成功时返回 dict：
             - corners: 精化后角点，shape (N, 1, 2)
             - rvec: 旋转向量 (3, 1)
-            - tvec: 平移向量 (3, 1)，单位：米
+            - tvec: 平移向量 (3, 1)，单位：毫米
             - R: 旋转矩阵 (3, 3)
             - euler_zyx: ZYX 内旋欧拉角（度），R = Rz@Ry@Rx，与 JAKA SDK 约定一致
             - reproj_err: 重投影误差（像素）
-            - pose_m: [tx, ty, tz, rx, ry, rz] 位姿向量（米，度）
+            - pose_mm: [tx, ty, tz, rx, ry, rz] 位姿向量（毫米，度）
             失败时返回 None
         """
         if len(frame.shape) == 2 or frame.shape[2] == 1:
@@ -127,7 +127,7 @@ class ChessboardDetector:
         euler_zyx = rotmat_to_euler(R, order='ZYX')
         reproj_err = calc_reproj_error(self._obj_pts, corners_subpix.reshape(-1, 2), rvec, tvec, K, dist)
         t = tvec.flatten()
-        pose_m = [float(t[0]), float(t[1]), float(t[2]),
+        pose_mm = [float(t[0]), float(t[1]), float(t[2]),
                   float(euler_zyx[0]), float(euler_zyx[1]), float(euler_zyx[2])]
 
         return {
@@ -137,7 +137,7 @@ class ChessboardDetector:
             'R': R,
             'euler_zyx': euler_zyx,
             'reproj_err': reproj_err,
-            'pose_m': pose_m,
+            'pose_mm': pose_mm,
         }
 
     def draw_result(self, frame: np.ndarray, result: Optional[dict]) -> np.ndarray:
@@ -159,7 +159,7 @@ class ChessboardDetector:
 
     @property
     def obj_pts(self) -> np.ndarray:
-        """棋盘格 3D 角点坐标（棋盘坐标系，单位米）。"""
+        """棋盘格 3D 角点坐标（棋盘坐标系，单位毫米）。"""
         return self._obj_pts
 
     @property

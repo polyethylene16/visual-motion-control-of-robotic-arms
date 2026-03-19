@@ -139,7 +139,7 @@ def main():
                     err_color = (0, 0, 255)
                     reproj_ok = False
 
-                cv2.putText(vis, f"t(m): X={t[0]:.4f} Y={t[1]:.4f} Z={t[2]:.4f}",
+                cv2.putText(vis, f"t(mm): X={t[0]:.4f} Y={t[1]:.4f} Z={t[2]:.4f}",
                             (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
                 cv2.putText(vis, f"Euler(ZYX): {e[0]:.2f} {e[1]:.2f} {e[2]:.2f}",
                             (20, 70), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
@@ -177,7 +177,7 @@ def main():
                 mode = 'w' if first_save else 'a'
                 board_writer._append = (mode == 'a')
                 board_writer.open()
-                board_writer.write(result['pose_m'])
+                board_writer.write(result['pose_mm'])
                 board_writer.close()
                 if tcp is not None:
                     robot_writer._append = (mode == 'a')

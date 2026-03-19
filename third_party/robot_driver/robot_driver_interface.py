@@ -14,6 +14,7 @@ REG_STATUS = 1
 REG_COORD_SELECT = 1000
 REG_TRIGGER_LINEAR = 1001
 REG_TRIGGER_JOINT = 1002
+REG_SPEED_SELECT = 1004
 REG_TARGET_POSE_START = 15000
 REG_CURRENT_POSE_START = 12288
 
@@ -228,6 +229,23 @@ class RobotInterface:
                 return 0
             except ModbusException as e:
                 logger.error(f"关节运动触发异常: {e}")
+                return -1
+
+    def arm_set_coord_speed(self, speed):
+        """设置坐标系运动速度 (0~100%)"""
+        with self.lock:
+            try:
+                result = self.client.write_register(
+                    address=REG_SPEED_SELECT,
+                    value=speed
+                )
+                if result.isError():
+                    logger.error(f"设置速度失败: {result}")
+                    return -1
+                logger.info(f"[SetSpeed] 速度已设置为 {speed}%")
+                return 0
+            except ModbusException as e:
+                logger.error(f"设置速度异常: {e}")
                 return -1
 
     def close(self):
