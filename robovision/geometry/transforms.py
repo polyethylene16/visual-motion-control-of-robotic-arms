@@ -243,3 +243,17 @@ def compute_tool_delta(
         'translation_m': np.array([dx, dy, dz]),
         'euler_deg': euler,
     }
+
+
+def offset_pose_along_tool_axis(pose: Union[list, np.ndarray], distance_mm: float,
+                                axis: str = 'z', euler_order: str = 'ZYX') -> list:
+    """沿工具局部坐标轴平移，姿态保持不变。"""
+    axis_map = {'x': 0, 'y': 1, 'z': 2}
+    if axis not in axis_map:
+        raise ValueError(f"Unsupported axis: {axis}")
+
+    T = pose_to_matrix(pose, euler_order=euler_order)
+    axis_dir_in_base = T[:3, :3][:, axis_map[axis]]
+    T_new = T.copy()
+    T_new[:3, 3] = T[:3, 3] + axis_dir_in_base * float(distance_mm)
+    return matrix_to_pose(T_new, euler_order=euler_order)

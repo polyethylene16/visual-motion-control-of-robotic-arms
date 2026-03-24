@@ -59,7 +59,7 @@ cv2.setUseOptimized(True)
 # 默认安全阈值（比 visual_servo 的 50mm/5° 更大）
 DEFAULT_MAX_TRANS_MM = 350.0
 DEFAULT_MAX_ROT_DEG = 30.0
-DEFAULT_SPEED = 2
+DEFAULT_SPEED = 5
 MOVE_TIMEOUT = 30.0
 
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
@@ -122,7 +122,7 @@ def parse_args():
                         help='手眼标定结果文件（4x4 矩阵）')
     parser.add_argument('--aruco-ref', type=str, default='data/aruco/aruco_pose_ref.txt',
                         help='参考 ArUco 位姿文件')
-    parser.add_argument('--target-marker', type=int, default=2,
+    parser.add_argument('--target-marker', type=int, default=1,
                         help='ArUco Marker ID（默认 1）')
     parser.add_argument('--robot-ip', type=str, default=None,
                         help='机械臂 IP（覆盖 config/robot.yaml）')

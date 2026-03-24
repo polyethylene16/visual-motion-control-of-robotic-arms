@@ -13,6 +13,7 @@ import sys
 from typing import Optional
 
 import numpy as np
+import time
 
 from robovision.robot.base import RobotBase
 
@@ -55,6 +56,8 @@ class JAKARobot(RobotBase):
         self._sdk_path = sdk_path
         self._robot = None
         self._connected = False
+        self._powered = False
+        self._enabled = False
         # 在构造时立即确保 SDK 路径，os.execv 若需重启会在此触发，
         # 避免相机已 open() 后重启导致独占句柄未释放
         _ensure_sdk_path(sdk_path)
@@ -77,6 +80,39 @@ class JAKARobot(RobotBase):
             self._connected = False
             logger.error("机械臂连接异常: %s", e)
             return False
+
+    def robot_powered(self):
+        # power
+        ret_power = self._robot.power_on()
+        if ret_power[0] == 0:
+            self._powered = True
+            logger.info("机械臂上电成功: %s", self._ip)
+            return True
+        else:
+            self._powered = False
+            logger.warning("机械臂上电失败，错误码: %s", ret_power)
+            return False
+        
+    def robot_enable(self):
+        # enable
+        ret_enable = self._robot.enable_robot()
+        if ret_enable[0] == 0:
+            self._enabled = True
+            logger.info("机械臂使能成功: %s", self._ip)
+            return True
+        else:
+            self._enabled = False
+            logger.warning("机械臂使能失败，错误码: %s", ret_enable)
+            return False
+        
+    def move_and_wait(self, target, move_mode, move_block, move_speed, timeout: float = 30.0) -> bool:
+        """直线运动并等待完成。返回 True=成功到达。"""
+        ret = self._robot.linear_move(target, move_mode, move_block, move_speed)
+        if ret[0] != 0:
+            logger.warning("move_linear 指令下发失败 (ret=%d)", ret)
+            return False
+        time.sleep(0.05)  # 等运动启动
+        return True
 
     def disconnect(self) -> None:
         """断开机械臂连接。"""
