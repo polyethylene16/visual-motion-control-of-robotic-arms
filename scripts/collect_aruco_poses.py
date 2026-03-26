@@ -210,11 +210,15 @@ def main():
         vis_saver = ImageSaver(os.path.join(out_dir, 'vis'))
         idx = 0
         while True:
-            ok, frame = camera.read_frame()
+            if hasattr(camera, 'read_rgbd'):
+                ok, frame, depth = camera.read_rgbd()
+            else:
+                ok, frame = camera.read_frame()
+                depth = None
             if not ok:
                 break
             raw_frame = frame.copy()
-            aruco_result = detector.detect(frame)
+            aruco_result = detector.detect(frame, depth_map=depth)
             robot_pose = robot.get_tcp_pose() if robot_connected else None
 
             # 可视化 + 保存
@@ -245,14 +249,18 @@ def main():
 
     try:
         while True:
-            ok, frame = camera.read_frame()
+            if hasattr(camera, 'read_rgbd'):
+                ok, frame, depth = camera.read_rgbd()
+            else:
+                ok, frame = camera.read_frame()
+                depth = None
             if not ok or frame is None:
                 key = cv2.waitKey(10) & 0xFF
                 if key in (ord('q'), 27):
                     break
                 continue
 
-            aruco_result = detector.detect(frame)
+            aruco_result = detector.detect(frame, depth_map=depth)
             robot_pose = robot.get_tcp_pose() if robot_connected and robot else None
 
             vis = draw_aruco_result(

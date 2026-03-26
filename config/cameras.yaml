@@ -91,6 +91,26 @@ cameras:
       local_ip: "192.168.1.100/24"
       target_ip: "192.168.1.64"
 
+  # 奥比中光 Gemini 335LG 双目相机
+  # 深度 + RGB 对齐，用于基于深度的 ArUco 位姿估计
+  orbbec_335lg:
+    type: orbbec
+    connection:
+      device_id: 0
+    intrinsics:
+      # 需要标定后替换，以下为出厂近似值
+      camera_matrix:
+        - [600.0, 0.0, 640.0]
+        - [0.0, 600.0, 400.0]
+        - [0.0, 0.0, 1.0]
+      dist_coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]
+      width: 1280
+      height: 800
+    depth:
+      align_to_color: true
+      min_depth_mm: 100
+      max_depth_mm: 600
+
   # Mech-Eye 3D 相机
   # 来源: aruco_pose_from_mech_image_folder_multi_aruco.py
   mecheye:

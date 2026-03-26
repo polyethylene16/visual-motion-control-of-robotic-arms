@@ -5,6 +5,7 @@ from .hikvision import HikvisionCamera
 from .usb import USBCamera
 from .rtsp import RTSPCamera
 from .mecheye import MechEyeCamera, MechEyeImageFolderCamera
+from .orbbec import OrbbecCamera
 
 __all__ = [
     'CameraInterface',
@@ -14,6 +15,7 @@ __all__ = [
     'RTSPCamera',
     'MechEyeCamera',
     'MechEyeImageFolderCamera',
+    'OrbbecCamera',
 ]
 
 
@@ -62,6 +64,16 @@ def build_camera(camera_name=None, config=None) -> CameraInterface:
         return MechEyeCamera(
             intrinsics=intrinsics,
             ip=conn.ip or "",
+        )
+    elif cam_cfg.type == 'orbbec':
+        conn = cam_cfg.connection
+        depth_cfg = getattr(cam_cfg, 'depth', None) or {}
+        return OrbbecCamera(
+            intrinsics=intrinsics,
+            device_index=conn.device_id or 0 if conn else 0,
+            align_to_color=depth_cfg.get('align_to_color', True) if isinstance(depth_cfg, dict) else True,
+            min_depth_mm=depth_cfg.get('min_depth_mm', 100) if isinstance(depth_cfg, dict) else 100,
+            max_depth_mm=depth_cfg.get('max_depth_mm', 600) if isinstance(depth_cfg, dict) else 600,
         )
     else:
         raise ValueError(f"未知相机类型: {cam_cfg.type!r}")
