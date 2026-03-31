@@ -37,3 +37,28 @@ class RobotBase(ABC):
     def is_connected(self) -> bool:
         """是否已连接。"""
         ...
+
+    @abstractmethod
+    def move_and_wait(self, target, timeout: float = 30.0) -> bool:
+        """
+        直线运动到目标位姿并等待完成。
+
+        Args:
+            target: CartesianPose 实例，单位 mm / deg
+            timeout: 等待超时秒数
+        Returns:
+            True=成功到达，False=失败或超时
+        """
+        ...
+
+    def set_speed(self, speed_pct: int) -> int:
+        """设置运动速度比例 (0~100%)。默认 no-op，子类可覆盖。"""
+        return 0
+
+    def set_coord_sys(self, coord: int) -> int:
+        """切换坐标系。默认 no-op，子类可覆盖。返回 0=成功。"""
+        return 0
+
+    def get_coord_sys(self) -> Optional[int]:
+        """读取当前坐标系编号。默认返回 None，子类可覆盖。"""
+        return None

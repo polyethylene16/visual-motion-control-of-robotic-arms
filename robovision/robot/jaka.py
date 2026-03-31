@@ -58,6 +58,7 @@ class JAKARobot(RobotBase):
         self._connected = False
         self._powered = False
         self._enabled = False
+        self._speed_mmps = 80.0  # 默认速度，set_speed() 会更新
         # 在构造时立即确保 SDK 路径，os.execv 若需重启会在此触发，
         # 避免相机已 open() 后重启导致独占句柄未释放
         _ensure_sdk_path(sdk_path)
@@ -105,14 +106,67 @@ class JAKARobot(RobotBase):
             logger.warning("机械臂使能失败，错误码: %s", ret_enable)
             return False
         
-    def move_and_wait(self, target, move_mode, move_block, move_speed, timeout: float = 30.0) -> bool:
-        """直线运动并等待完成。返回 True=成功到达。"""
-        ret = self._robot.linear_move(target, move_mode, move_block, move_speed)
-        if ret[0] != 0:
-            logger.warning("move_linear 指令下发失败 (ret=%d)", ret)
+    def move_and_wait(self, target, timeout: float = 30.0) -> bool:
+        """直线运动并等待完成（阻塞式）。
+
+        Args:
+            target: CartesianPose 实例，单位 mm / deg（ZYX 内旋）
+            timeout: 超时秒数（JAKA is_block=True 模式下由 SDK 内部等待）
+        Returns:
+            True=成功，False=失败
+        """
+        if not self._connected or self._robot is None:
+            logger.warning("机械臂未连接，无法执行运动")
             return False
-        time.sleep(0.05)  # 等运动启动
+        end_pos = [
+            float(target.x), float(target.y), float(target.z),
+            float(np.radians(target.rx)),
+            float(np.radians(target.ry)),
+            float(np.radians(target.rz)),
+        ]
+        ret = self._robot.linear_move(end_pos, 0, True, self._speed_mmps)
+        if ret[0] != 0:
+            logger.warning("linear_move 指令下发失败 (ret=%s)", ret)
+            return False
         return True
+
+    def set_speed(self, speed_pct: int) -> int:
+        """设置全局速度倍率 (0~100%) 并换算单次运动速度上限。"""
+        if not self._connected or self._robot is None:
+            return -1
+        ratio = max(0.0, min(1.0, speed_pct / 100.0))
+        # 全局倍率（0~1）
+        ret = self._robot.set_rapidrate(ratio)
+        # 换算 mm/s：最高 2000 mm/s，最低 10 mm/s
+        self._speed_mmps = max(10.0, ratio * 2000.0)
+        ok = 0 if (ret[0] == 0) else ret[0]
+        logger.info("速度设置 → %d%% (rapidrate=%.2f, speed=%.1f mm/s): %s",
+                    speed_pct, ratio, self._speed_mmps, "OK" if ok == 0 else f"失败({ret})")
+        return ok
+
+    def set_coord_sys(self, coord: int) -> int:
+        """切换工具坐标系（0=法兰/无工具，N=工具N）。"""
+        if not self._connected or self._robot is None:
+            return -1
+        ret = self._robot.set_tool_id(coord)
+        ok = 0 if (ret[0] == 0) else ret[0]
+        if ok != 0:
+            logger.warning("set_tool_id(%d) 失败: %s", coord, ret)
+        return ok
+
+    def get_coord_sys(self) -> int:
+        """读取当前工具坐标系编号。"""
+        if not self._connected or self._robot is None:
+            return None
+        try:
+            ret = self._robot.get_tool_id()
+            if ret[0] == 0:
+                return int(ret[1])
+            logger.warning("get_tool_id 失败: %s", ret)
+            return None
+        except Exception as exc:
+            logger.debug("get_tool_id 异常: %s", exc)
+            return None
 
     def disconnect(self) -> None:
         """断开机械臂连接。"""

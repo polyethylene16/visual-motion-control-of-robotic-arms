@@ -430,27 +430,29 @@ def main():
                     trans_err, rot_err = compute_pose_error(T_g2b_cur, T_g2b_target)
                     target_pose = matrix_to_pose(T_g2b_target)
 
-            display_trans = trans_err
-            display_rot = rot_err
-            ref_trans_xyz = None
-            if T_g2b_ref is not None and T_g2b_cur is not None:
-                ref_trans_xyz, display_trans, display_rot = compute_pose_error_in_frame(T_g2b_cur, T_g2b_ref)
+            # ArUco 误差：当前检测位姿 vs 参考位姿（不依赖机械臂连接）
+            aruco_trans_xyz = None
+            aruco_trans_norm = None
+            aruco_rot_err = None
+            if T_aruco2cam_ref is not None and target_data is not None:
+                T_aruco2cam_cur = aruco_to_matrix(target_data)
+                aruco_trans_xyz, aruco_trans_norm, aruco_rot_err = compute_pose_error_in_frame(
+                    T_aruco2cam_cur, T_aruco2cam_ref)
 
             insert_pose_coord2 = None
 
-            if display_trans is not None:
-                if display_trans < 2.0:
+            if aruco_trans_norm is not None:
+                if aruco_trans_norm < 2.0:
                     err_color = (0, 255, 0)
-                elif display_trans < 10.0:
+                elif aruco_trans_norm < 10.0:
                     err_color = (0, 200, 255)
                 else:
                     err_color = (0, 0, 255)
-                put_text(vis, f"Error: {display_trans:.2f} mm  {display_rot:.2f} deg", y, err_color)
+                put_text(vis, f"ArUco Error: {aruco_trans_norm:.2f} mm  {aruco_rot_err:.2f} deg", y, err_color)
                 y += 30
-                if ref_trans_xyz is not None:
-                    put_text(vis, f"  dX={ref_trans_xyz[0]:+.2f}  dY={ref_trans_xyz[1]:+.2f}  dZ={ref_trans_xyz[2]:+.2f} mm",
-                             y, err_color)
-                    y += 28
+                put_text(vis, f"  dX={aruco_trans_xyz[0]:+.2f}  dY={aruco_trans_xyz[1]:+.2f}  dZ={aruco_trans_xyz[2]:+.2f} mm",
+                         y, err_color)
+                y += 28
 
                 if target_pose is not None:
                     put_text(vis, f"Base Target(0): X={target_pose[0]:.1f} Y={target_pose[1]:.1f} Z={target_pose[2]:.1f}",

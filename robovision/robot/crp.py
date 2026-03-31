@@ -114,6 +114,11 @@ class CRPRobot(RobotBase):
     def is_connected(self) -> bool:
         return self._connected
 
+    def move_and_wait(self, target, timeout: float = 30.0) -> bool:
+        """直线运动并等待完成（CRP SDK 尚未接入，留空实现）。"""
+        logger.warning("CRPRobot.move_and_wait 尚未实现")
+        return False
+
     # ——— 扩展方法（仅 CRP 臂有） ———
 
     def servo_on(self) -> bool:
