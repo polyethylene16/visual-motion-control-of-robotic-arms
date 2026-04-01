@@ -52,8 +52,39 @@ DEFAULT_Z_DOWN_MM = 40.0
 DEFAULT_Z_UP_MM = 60.0
 DEFAULT_ROT_DEG = 6.0
 DEFAULT_ROT_Z_DEG = 6.0
+DEFAULT_ROBOT_SPEED_PCT = 20
 MAX_DIRECT_STEP_TRANS_MM = 200.0
 MAX_DIRECT_STEP_ROT_DEG = 20.0
+
+
+def _supports_robot_method(robot, method_name):
+    method = getattr(robot, method_name, None)
+    if not callable(method):
+        return False
+
+    from robovision.robot.base import RobotBase
+
+    cls_method = getattr(type(robot), method_name, None)
+    if cls_method is None:
+        return True
+
+    base_method = getattr(RobotBase, method_name, None)
+    return cls_method is not base_method
+
+
+def robot_supports_auto_handeye_collect(robot):
+    required_methods = ("move_linear", "get_status", "get_tcp_pose")
+    return all(_supports_robot_method(robot, name) for name in required_methods)
+
+
+def apply_robot_speed(robot, speed_pct):
+    speed_pct = max(0, min(100, int(speed_pct)))
+    ret = robot.set_speed(speed_pct)
+    if ret != 0:
+        logger.warning("设置机械臂速度失败(ret=%s)，继续使用驱动当前速度", ret)
+    else:
+        logger.info("机械臂速度设置为 %d%%", speed_pct)
+    return ret
 
 
 def _pose_key(pose):
@@ -153,7 +184,7 @@ def _signal_handler(signum, frame):
     logger.warning("收到中断信号，将在当前动作完成后安全停止...")
 
 
-def parse_args():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description='自动手眼标定数据采集')
     parser.add_argument('--camera', type=str, default=None,
                         help='相机名称（默认使用 cameras.yaml 中的 default_camera）')
@@ -179,6 +210,8 @@ def parse_args():
                         help=f'每个位置附加的 Rz 旋转幅度，默认 {DEFAULT_ROT_Z_DEG:.0f} deg')
     parser.add_argument('--dry-run', action='store_true',
                         help='只打印轨迹点，不实际运动')
+    parser.add_argument('--robot-speed', type=int, default=DEFAULT_ROBOT_SPEED_PCT,
+                        help=f'机械臂速度百分比 0~100，默认 {DEFAULT_ROBOT_SPEED_PCT}')
     parser.add_argument('--settle-time', type=float, default=0.5,
                         help='运动后稳定等待时间（秒）')
     parser.add_argument('--move-timeout', type=float, default=30.0,
@@ -188,7 +221,7 @@ def parse_args():
     parser.add_argument('--no-display', action='store_true',
                         help='不显示画面（SSH 无头模式）')
     parser.add_argument('--debug', action='store_true')
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def dry_run(waypoints):
@@ -272,10 +305,12 @@ def main():
     if not robot.connect():
         logger.error("机械臂连接失败，退出")
         return
-    if not hasattr(robot, 'move_and_wait'):
-        logger.error("当前机械臂驱动不支持直接 TCP 运动接口 move_and_wait()，自动采集暂不支持该驱动")
+    if not robot_supports_auto_handeye_collect(robot):
+        logger.error("当前机械臂驱动未实现 auto_handeye_collect 所需接口：move_linear()/get_status()/get_tcp_pose()")
         robot.disconnect()
         return
+
+    apply_robot_speed(robot, args.robot_speed)
 
     # 连接相机
     camera = build_camera(args.camera, cfg)
@@ -460,7 +495,7 @@ def main():
                 skipped_reproj += 1
                 continue
 
-            # 读取 TCP 位姿
+            # 读取并保存拍照后的实际 TCP 位姿，保证它与当前估计到的棋盘格结果一一对应。
             tcp = robot.get_tcp_pose()
             if tcp is None:
                 logger.warning("[%02d] 机械臂位姿读取失败，跳过", i + 1)

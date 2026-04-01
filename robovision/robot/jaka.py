@@ -106,29 +106,78 @@ class JAKARobot(RobotBase):
             logger.warning("机械臂使能失败，错误码: %s", ret_enable)
             return False
         
-    def move_and_wait(self, target, timeout: float = 30.0) -> bool:
-        """直线运动并等待完成（阻塞式）。
-
-        Args:
-            target: CartesianPose 实例，单位 mm / deg（ZYX 内旋）
-            timeout: 超时秒数（JAKA is_block=True 模式下由 SDK 内部等待）
-        Returns:
-            True=成功，False=失败
-        """
-        if not self._connected or self._robot is None:
-            logger.warning("机械臂未连接，无法执行运动")
-            return False
-        end_pos = [
+    def _target_to_jaka_pose(self, target) -> list:
+        return [
             float(target.x), float(target.y), float(target.z),
             float(np.radians(target.rx)),
             float(np.radians(target.ry)),
             float(np.radians(target.rz)),
         ]
-        ret = self._robot.linear_move(end_pos, 0, True, self._speed_mmps)
+
+    @staticmethod
+    def _extract_motion_flag(status, *names):
+        for name in names:
+            if hasattr(status, name):
+                return getattr(status, name)
+            if isinstance(status, dict) and name in status:
+                return status[name]
+        return None
+
+    def move_linear(self, target) -> int:
+        """非阻塞直线运动，兼容 auto_handeye_collect 的轮询流程。"""
+        if not self._connected or self._robot is None:
+            logger.warning("机械臂未连接，无法执行运动")
+            return -1
+        end_pos = self._target_to_jaka_pose(target)
+        ret = self._robot.linear_move(end_pos, 0, False, self._speed_mmps)
         if ret[0] != 0:
             logger.warning("linear_move 指令下发失败 (ret=%s)", ret)
+            return ret[0]
+        return 0
+
+    def get_status(self) -> int:
+        """读取运动状态，统一映射为 0=空闲/到位, 1=忙碌。"""
+        if not self._connected or self._robot is None:
+            return 1
+
+        try:
+            ret = self._robot.get_motion_status()
+            if ret and ret[0] == 0 and len(ret) > 1:
+                status = ret[1]
+                inpos = self._extract_motion_flag(status, 'inpos', 'in_pos')
+                queue = self._extract_motion_flag(status, 'queue', 'queued', 'queue_size')
+                active_queue = self._extract_motion_flag(status, 'active_queue', 'active', 'running_queue')
+                if queue is not None and int(queue) > 0:
+                    return 1
+                if active_queue is not None and int(active_queue) > 0:
+                    return 1
+                if inpos is not None:
+                    return 0 if bool(inpos) else 1
+        except Exception as exc:
+            logger.debug("get_motion_status 异常: %s", exc)
+
+        try:
+            ret = self._robot.is_in_pos()
+            if ret and ret[0] == 0:
+                return 0 if bool(ret[1]) else 1
+        except Exception as exc:
+            logger.debug("is_in_pos 异常: %s", exc)
+
+        return 1
+
+    def move_and_wait(self, target, timeout: float = 30.0) -> bool:
+        """直线运动并等待完成。返回 True=成功到达。"""
+        ret = self.move_linear(target)
+        if ret != 0:
             return False
-        return True
+        time.sleep(0.05)
+        start = time.time()
+        while time.time() - start < timeout:
+            if self.get_status() == 0:
+                return True
+            time.sleep(0.05)
+        logger.warning("move_and_wait 超时 (%.1fs)", timeout)
+        return False
 
     def set_speed(self, speed_pct: int) -> int:
         """设置全局速度倍率 (0~100%) 并换算单次运动速度上限。"""

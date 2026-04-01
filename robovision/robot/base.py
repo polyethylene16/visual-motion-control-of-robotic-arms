@@ -38,6 +38,14 @@ class RobotBase(ABC):
         """是否已连接。"""
         ...
 
+    def move_linear(self, target) -> int:
+        """非阻塞直线运动到目标位姿。子类应返回 0=成功，其它=失败。"""
+        raise NotImplementedError(f"{type(self).__name__} does not implement move_linear()")
+
+    def get_status(self) -> int:
+        """读取运动状态。约定 0=空闲/到位, 1=忙碌。"""
+        raise NotImplementedError(f"{type(self).__name__} does not implement get_status()")
+
     @abstractmethod
     def move_and_wait(self, target, timeout: float = 30.0) -> bool:
         """
