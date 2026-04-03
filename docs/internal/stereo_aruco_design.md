@@ -155,8 +155,8 @@ python scripts/collect_aruco_poses.py --camera orbbec_335lg --robot
 # 不连接机械臂（仅测试相机）
 python scripts/collect_aruco_poses.py --camera orbbec_335lg --no-robot
 
-# 可选：禁用卡尔曼滤波
-python scripts/collect_aruco_poses.py --camera orbbec_335lg --no-kalman --no-robot
+# 可选：禁用时序滤波
+python scripts/collect_aruco_poses.py --camera orbbec_335lg --no-temporal-filter --no-robot
 ```
 
 ### 4. 操作键

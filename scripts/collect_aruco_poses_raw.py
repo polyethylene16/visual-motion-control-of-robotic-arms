@@ -43,7 +43,7 @@ import numpy as np
 
 from robovision.cameras import build_camera
 from robovision.config.loader import get_config
-from robovision.geometry.transforms import rotmat_to_euler
+from robovision.detection.aruco import build_raw_aruco_detector, detect_raw_frame
 from robovision.robot import build_robot
 from robovision.io.pose_file import PoseFileWriter
 from robovision.io.image_saver import ImageSaver
@@ -91,55 +91,6 @@ def parse_args():
     parser.add_argument('--debug', action='store_true', help='启用调试日志')
     return parser.parse_args()
 
-
-def detect_raw(gray, aruco_detector, valid_ids, marker_sizes, K, dist):
-    """检测：detectMarkers → cornerSubPix → solvePnP，无预处理。"""
-    corners, ids, _ = aruco_detector.detectMarkers(gray)
-    if ids is None:
-        return {}
-
-    result = {}
-    gray_blur = cv2.GaussianBlur(gray, (3, 3), 0)
-    criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001)
-
-    for i, mid in enumerate(ids.flatten()):
-        mid = int(mid)
-        if mid not in valid_ids:
-            continue
-
-        # 亚像素精化
-        c = corners[i].reshape(-1, 1, 2).astype(np.float32)
-        cv2.cornerSubPix(gray_blur, c, (5, 5), (-1, -1), criteria)
-        img_pts = c.reshape(4, 2).astype(np.float64)
-
-        # PnP (IPPE_SQUARE — 方形 marker 最优解)
-        marker_len = marker_sizes.get(mid, 0.10)
-        half = marker_len / 2
-        obj_pts = np.array([
-            [-half,  half, 0],
-            [ half,  half, 0],
-            [ half, -half, 0],
-            [-half, -half, 0],
-        ], dtype=np.float64)
-        ok, rvec, tvec = cv2.solvePnP(
-            obj_pts, img_pts, K, dist, flags=cv2.SOLVEPNP_IPPE_SQUARE)
-        if not ok:
-            continue
-
-        R, _ = cv2.Rodrigues(rvec)
-        euler_zyx = rotmat_to_euler(R, order='ZYX')
-        result[mid] = {
-            'raw_corners': corners[i].reshape(4, 2),
-            'filtered_corners': img_pts,
-            'rvec_m2c': rvec, 'tvec_m2c': tvec, 'R_m2c': R,
-            'euler_m2c_zyx': euler_zyx,
-            'reproj_err': 0.0,
-            'method': 'IPPE_SQ', 'status': 'OK',
-            'marker_length': marker_len,
-        }
-    return result
-
-
 def main():
     args = parse_args()
     if args.debug:
@@ -165,11 +116,7 @@ def main():
     dist = intrinsics.dist_coeffs
 
     # ——— 构建 ArUco 检测器（仅用其内部的 cv2.aruco.ArucoDetector）———
-    dict_name = marker_cfg.dictionary
-    aruco_dict = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dict_name))
-    aruco_params = cv2.aruco.DetectorParameters()
-    aruco_params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
-    aruco_detector = cv2.aruco.ArucoDetector(aruco_dict, aruco_params)
+    aruco_detector = build_raw_aruco_detector(marker_cfg.dictionary)
 
     valid_ids = set(marker_cfg.valid_ids)
     marker_sizes = marker_cfg.marker_sizes
@@ -275,7 +222,7 @@ def main():
                 continue
 
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
-            aruco_result = detect_raw(gray, aruco_detector, valid_ids, marker_sizes, K, dist)
+            aruco_result = detect_raw_frame(gray, aruco_detector, valid_ids, marker_sizes, K, dist)
             robot_pose = robot.get_tcp_pose() if robot_connected and robot else None
 
             # --- Display-only median smoothing ---

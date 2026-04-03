@@ -34,6 +34,76 @@ from robovision.geometry.transforms import rotmat_to_euler
 logger = logging.getLogger(__name__)
 
 
+def build_raw_aruco_detector(dictionary: str):
+    """构建 RAW 模式使用的 OpenCV ArUcoDetector。"""
+    dict_id = getattr(cv2.aruco, dictionary, cv2.aruco.DICT_4X4_50)
+    aruco_dict = cv2.aruco.getPredefinedDictionary(dict_id)
+    params = cv2.aruco.DetectorParameters()
+    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+    return cv2.aruco.ArucoDetector(aruco_dict, params)
+
+
+def detect_raw_frame(
+    gray: np.ndarray,
+    aruco_detector,
+    valid_ids,
+    marker_sizes,
+    K: np.ndarray,
+    dist: np.ndarray,
+) -> Dict[int, dict]:
+    """最简 ArUco 检测：detectMarkers -> cornerSubPix -> IPPE_SQUARE."""
+    corners, ids, _ = aruco_detector.detectMarkers(gray)
+    if ids is None:
+        return {}
+
+    result: Dict[int, dict] = {}
+    valid_ids = set(valid_ids)
+    gray_blur = cv2.GaussianBlur(gray, (3, 3), 0)
+    criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001)
+
+    for i, marker_id in enumerate(ids.flatten()):
+        marker_id = int(marker_id)
+        if marker_id not in valid_ids:
+            continue
+
+        corners_subpix = corners[i].reshape(-1, 1, 2).astype(np.float32)
+        cv2.cornerSubPix(gray_blur, corners_subpix, (5, 5), (-1, -1), criteria)
+        refined_corners = corners_subpix.reshape(4, 2).astype(np.float64)
+
+        marker_length = marker_sizes.get(marker_id, 100.0)
+        half = marker_length / 2
+        obj_pts = np.array([
+            [-half, half, 0],
+            [half, half, 0],
+            [half, -half, 0],
+            [-half, -half, 0],
+        ], dtype=np.float64)
+        ok, rvec, tvec = cv2.solvePnP(
+            obj_pts, refined_corners, K, dist, flags=cv2.SOLVEPNP_IPPE_SQUARE)
+        if not ok:
+            continue
+
+        proj_pts, _ = cv2.projectPoints(obj_pts, rvec, tvec, K, dist)
+        reproj_err = float(np.mean(np.linalg.norm(
+            proj_pts.reshape(-1, 2) - refined_corners, axis=1)))
+
+        R_m2c, _ = cv2.Rodrigues(rvec)
+        euler_zyx = rotmat_to_euler(R_m2c, order='ZYX')
+        result[marker_id] = {
+            'raw_corners': corners[i].reshape(4, 2),
+            'filtered_corners': refined_corners,
+            'rvec_m2c': rvec,
+            'tvec_m2c': tvec,
+            'R_m2c': R_m2c,
+            'euler_m2c_zyx': euler_zyx,
+            'reproj_err': reproj_err,
+            'method': 'IPPE_SQ',
+            'status': 'OK',
+            'marker_length': marker_length,
+        }
+    return result
+
+
 class ArucoDetector:
     """
     ArUco 多标记检测器（含卡尔曼滤波 + 位姿平滑 + 异常检测）。
@@ -350,6 +420,12 @@ class ArucoDetector:
         """重置所有状态（相机重启或场景切换时调用）。"""
         self._kf_cache.clear()
         self._smoother_cache.clear()
+
+    def set_temporal_filter(self, enabled: bool) -> None:
+        """统一控制 Kalman 角点滤波和位姿时序平滑。"""
+        enabled = bool(enabled)
+        self._use_kalman = enabled
+        self._use_smoother = enabled
 
     @property
     def intrinsics(self) -> CameraIntrinsics:

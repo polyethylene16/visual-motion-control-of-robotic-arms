@@ -80,8 +80,8 @@ def parse_args():
                         help='Mech-Eye 离线图片文件夹路径（设置后以文件夹模式运行）')
     parser.add_argument('--output-dir', type=str, default='data/aruco',
                         help='输出目录（位姿文件和图片的根目录）')
-    parser.add_argument('--no-kalman', action='store_true',
-                        help='关闭角点卡尔曼滤波')
+    parser.add_argument('--no-temporal-filter', action='store_true',
+                        help='关闭 Kalman 角点滤波和位姿时序平滑')
     parser.add_argument('--debug', action='store_true', help='启用调试日志')
     return parser.parse_args()
 
@@ -117,8 +117,8 @@ def main():
     camera.open()
     intrinsics = camera.get_intrinsics()
     detector = ArucoDetector.from_config(intrinsics, marker_cfg, detection_cfg)
-    if args.no_kalman:
-        detector._use_kalman = False
+    if args.no_temporal_filter:
+        detector.set_temporal_filter(False)
 
     if robot is not None:
         logger.info("正在连接机械臂: %s", robot_cfg.ip)
@@ -203,8 +203,7 @@ def main():
 
     # ——— 离线文件夹模式 ———
     if args.image_folder:
-        detector._use_kalman = False
-        detector._use_smoother = False
+        detector.set_temporal_filter(False)
         logger.info("离线模式：已自动禁用卡尔曼滤波和位姿平滑")
         logger.info("开始处理图片文件夹...")
         vis_saver = ImageSaver(os.path.join(out_dir, 'vis'))

@@ -37,7 +37,9 @@ import numpy as np
 
 from robovision.cameras import build_camera
 from robovision.config.loader import get_config
-from robovision.detection.aruco import ArucoDetector
+from robovision.detection.aruco import (
+    ArucoDetector, build_raw_aruco_detector, detect_raw_frame,
+)
 from robovision.geometry.transforms import (
     pose_to_matrix, matrix_to_pose, rotation_angle_deg, rotmat_to_euler,
 )
@@ -129,61 +131,6 @@ def build_aruco_waypoints(center_pose, xy_span=DEFAULT_XY_SPAN_MM,
     waypoints.append([float(v) for v in center])
 
     return waypoints
-
-
-# ---------------------------------------------------------------------------
-# Raw ArUco 检测（从 collect_aruco_poses_raw.py 复用）
-# ---------------------------------------------------------------------------
-
-def detect_raw(gray, aruco_detector, valid_ids, marker_sizes, K, dist):
-    """检测：detectMarkers → cornerSubPix → solvePnP(IPPE_SQUARE) + 重投影误差。"""
-    corners, ids, _ = aruco_detector.detectMarkers(gray)
-    if ids is None:
-        return {}
-
-    result = {}
-    gray_blur = cv2.GaussianBlur(gray, (3, 3), 0)
-    criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001)
-
-    for i, mid in enumerate(ids.flatten()):
-        mid = int(mid)
-        if mid not in valid_ids:
-            continue
-
-        c = corners[i].reshape(-1, 1, 2).astype(np.float32)
-        cv2.cornerSubPix(gray_blur, c, (5, 5), (-1, -1), criteria)
-        img_pts = c.reshape(4, 2).astype(np.float64)
-
-        marker_len = marker_sizes.get(mid, 100.0)
-        half = marker_len / 2
-        obj_pts = np.array([
-            [-half,  half, 0],
-            [ half,  half, 0],
-            [ half, -half, 0],
-            [-half, -half, 0],
-        ], dtype=np.float64)
-        ok, rvec, tvec = cv2.solvePnP(
-            obj_pts, img_pts, K, dist, flags=cv2.SOLVEPNP_IPPE_SQUARE)
-        if not ok:
-            continue
-
-        # 计算重投影误差
-        proj_pts, _ = cv2.projectPoints(obj_pts, rvec, tvec, K, dist)
-        reproj_err = float(np.mean(np.linalg.norm(
-            proj_pts.reshape(-1, 2) - img_pts, axis=1)))
-
-        R, _ = cv2.Rodrigues(rvec)
-        euler_zyx = rotmat_to_euler(R, order='ZYX')
-        result[mid] = {
-            'raw_corners': corners[i].reshape(4, 2),
-            'filtered_corners': img_pts,
-            'rvec_m2c': rvec, 'tvec_m2c': tvec, 'R_m2c': R,
-            'euler_m2c_zyx': euler_zyx,
-            'reproj_err': reproj_err,
-            'method': 'IPPE_SQ', 'status': 'OK',
-            'marker_length': marker_len,
-        }
-    return result
 
 
 def multi_frame_detect(camera, detect_fn, n_frames, show_display=False,
@@ -319,9 +266,11 @@ def parse_args():
     parser.add_argument('--rot-delta', type=float, default=DEFAULT_ROT_DEG,
                         help=f'旋转变体幅度 (deg)，默认 {DEFAULT_ROT_DEG:.0f}')
     parser.add_argument('--raw', action='store_true', default=True,
-                        help='使用 RAW 检测模式（默认，IPPE_SQUARE，无时序滤波）')
+                        help='使用 RAW 检测模式（默认，固定 IPPE_SQUARE，且不使用时序滤波）')
     parser.add_argument('--no-raw', dest='raw', action='store_false',
-                        help='使用 ArucoDetector（Kalman + 多方法 PnP）')
+                        help='使用标准 ArucoDetector（多方法 PnP）')
+    parser.add_argument('--no-temporal-filter', action='store_true',
+                        help='关闭 Kalman 角点滤波和位姿时序平滑（仅影响标准检测模式）')
     parser.add_argument('--capture-frames', type=int, default=5,
                         help='到位后连采帧数，取 median 降噪（默认 5）')
     parser.add_argument('--reproj-threshold', type=float, default=2.0,
@@ -384,19 +333,16 @@ def main():
 
     # --- 构建检测器 ---
     if args.raw:
-        # Raw 模式：手动构建 cv2.aruco.ArucoDetector
-        dict_name = marker_cfg.dictionary
-        aruco_dict = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dict_name))
-        aruco_params = cv2.aruco.DetectorParameters()
-        aruco_params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
-        raw_detector = cv2.aruco.ArucoDetector(aruco_dict, aruco_params)
+        raw_detector = build_raw_aruco_detector(marker_cfg.dictionary)
         detector = None
         logger.info("检测模式: RAW (IPPE_SQUARE, 无滤波)")
     else:
         detection_cfg = cfg.get_detection()
         detector = ArucoDetector.from_config(intrinsics, marker_cfg, detection_cfg)
+        detector.set_temporal_filter(not args.no_temporal_filter)
         raw_detector = None
-        logger.info("检测模式: ArucoDetector (Kalman + PnP 多方法)")
+        logger.info("检测模式: ArucoDetector (%s, 多方法 PnP)",
+                    "时序滤波开启" if not args.no_temporal_filter else "无时序滤波")
 
     valid_ids = set(marker_cfg.valid_ids)
     marker_sizes = marker_cfg.marker_sizes
@@ -555,7 +501,7 @@ def main():
 
             # 多帧采集 + median 降噪
             if args.raw:
-                detect_fn = lambda g: detect_raw(g, raw_detector, valid_ids, marker_sizes, K, dist)
+                detect_fn = lambda g: detect_raw_frame(g, raw_detector, valid_ids, marker_sizes, K, dist)
             else:
                 detect_fn = lambda g: detector.detect(
                     cv2.cvtColor(g, cv2.COLOR_GRAY2BGR) if g.ndim == 2 else g)

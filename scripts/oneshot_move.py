@@ -39,7 +39,9 @@ import numpy as np
 
 from robovision.cameras import build_camera
 from robovision.config.loader import get_config
-from robovision.detection.aruco import ArucoDetector
+from robovision.detection.aruco import (
+    ArucoDetector, build_raw_aruco_detector, detect_raw_frame,
+)
 from robovision.geometry.transforms import (
     rotmat_to_euler, rotation_angle_deg,
     pose_to_matrix, matrix_to_pose, compute_new_tool_pose,
@@ -138,59 +140,11 @@ def parse_args():
     parser.add_argument('--speed', type=int, default=DEFAULT_SPEED,
                         help=f'运动速度 %%（默认 {DEFAULT_SPEED}）')
     parser.add_argument('--raw', action='store_true',
-                        help='使用 RAW 检测模式（IPPE_SQUARE，无 Kalman/SLERP 滤波）')
+                        help='使用 RAW 检测模式（固定 IPPE_SQUARE，且不使用时序滤波）')
+    parser.add_argument('--no-temporal-filter', action='store_true',
+                        help='关闭 Kalman 角点滤波和位姿时序平滑（仅影响标准检测模式）')
     parser.add_argument('--debug', action='store_true')
     return parser.parse_args()
-
-
-def detect_raw(gray, aruco_detector, valid_ids, marker_sizes, K, dist):
-    """检测：detectMarkers → cornerSubPix → solvePnP(IPPE_SQUARE) + 重投影误差。"""
-    corners, ids, _ = aruco_detector.detectMarkers(gray)
-    if ids is None:
-        return {}
-
-    result = {}
-    gray_blur = cv2.GaussianBlur(gray, (3, 3), 0)
-    criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001)
-
-    for i, mid in enumerate(ids.flatten()):
-        mid = int(mid)
-        if mid not in valid_ids:
-            continue
-
-        c = corners[i].reshape(-1, 1, 2).astype(np.float32)
-        cv2.cornerSubPix(gray_blur, c, (5, 5), (-1, -1), criteria)
-        img_pts = c.reshape(4, 2).astype(np.float64)
-
-        marker_len = marker_sizes.get(mid, 100.0)
-        half = marker_len / 2
-        obj_pts = np.array([
-            [-half,  half, 0],
-            [ half,  half, 0],
-            [ half, -half, 0],
-            [-half, -half, 0],
-        ], dtype=np.float64)
-        ok, rvec, tvec = cv2.solvePnP(
-            obj_pts, img_pts, K, dist, flags=cv2.SOLVEPNP_IPPE_SQUARE)
-        if not ok:
-            continue
-
-        proj_pts, _ = cv2.projectPoints(obj_pts, rvec, tvec, K, dist)
-        reproj_err = float(np.mean(np.linalg.norm(
-            proj_pts.reshape(-1, 2) - img_pts, axis=1)))
-
-        R, _ = cv2.Rodrigues(rvec)
-        euler_zyx = rotmat_to_euler(R, order='ZYX')
-        result[mid] = {
-            'raw_corners': corners[i].reshape(4, 2),
-            'filtered_corners': img_pts,
-            'rvec_m2c': rvec, 'tvec_m2c': tvec, 'R_m2c': R,
-            'euler_m2c_zyx': euler_zyx,
-            'reproj_err': reproj_err,
-            'method': 'IPPE_SQ', 'status': 'OK',
-            'marker_length': marker_len,
-        }
-    return result
 
 
 def check_oneshot_safety(trans_mm, rot_deg, max_trans, max_rot):
@@ -267,20 +221,19 @@ def main():
     dist = intrinsics.dist_coeffs
 
     use_raw = args.raw
+    use_temporal_filter = not args.no_temporal_filter
     if use_raw:
-        dict_name = marker_cfg.dictionary
-        aruco_dict = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dict_name))
-        aruco_params = cv2.aruco.DetectorParameters()
-        aruco_params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
-        raw_detector = cv2.aruco.ArucoDetector(aruco_dict, aruco_params)
+        raw_detector = build_raw_aruco_detector(marker_cfg.dictionary)
         valid_ids = set(marker_cfg.valid_ids)
         marker_sizes = marker_cfg.marker_sizes
         detector = None
         logger.info("检测模式: RAW (IPPE_SQUARE, 无滤波)")
     else:
         detector = ArucoDetector.from_config(intrinsics, marker_cfg, detection_cfg)
+        detector.set_temporal_filter(use_temporal_filter)
         raw_detector = None
-        logger.info("检测模式: ArucoDetector (Kalman + 多方法 PnP)")
+        logger.info("检测模式: ArucoDetector (%s, 多方法 PnP)",
+                    "时序滤波开启" if use_temporal_filter else "无时序滤波")
 
     target_id = args.target_marker
     ref_set = T_aruco2cam_ref is not None
@@ -306,7 +259,7 @@ def main():
             frm = frm.copy()
             if use_raw:
                 gray = cv2.cvtColor(frm, cv2.COLOR_BGR2GRAY) if frm.ndim == 3 else frm
-                result = detect_raw(gray, raw_detector, valid_ids, marker_sizes, K, dist)
+                result = detect_raw_frame(gray, raw_detector, valid_ids, marker_sizes, K, dist)
             else:
                 result = detector.detect(frm)
             with det_lock:
@@ -346,7 +299,7 @@ def main():
             vis = draw_aruco_result(
                 frame, aruco_result, intrinsics,
                 robot_pose=tcp,
-                use_kalman=False,
+                use_kalman=(not use_raw and use_temporal_filter),
                 robot_connected=robot_connected,
             )
             h_orig, w_orig = vis.shape[:2]

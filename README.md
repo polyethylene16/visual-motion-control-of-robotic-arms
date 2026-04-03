@@ -291,7 +291,7 @@ python scripts/collect_aruco_poses.py --camera mecheye --image-folder ./mech_ima
 
 | 参数 | 说明 |
 |------|------|
-| `--no-kalman` | 关闭角点卡尔曼滤波（用于对比滤波效果）|
+| `--no-temporal-filter` | 关闭 Kalman 角点滤波和位姿时序平滑 |
 | `--output-dir` | 输出目录（默认 `.`）|
 | `--image-folder` | Mech-Eye 离线模式：指定图片文件夹路径 |
 
