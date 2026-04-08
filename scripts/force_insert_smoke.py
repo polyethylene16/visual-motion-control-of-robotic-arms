@@ -43,6 +43,7 @@ from robovision.robot.force_control import (
     AXIS_MX,
     AXIS_MY,
     AXIS_MZ,
+    FT_FRAME_TOOL,
     apply_ft_ctrl_config,
     ft_ctrl_config_args,
     prepare_force_control,
@@ -63,7 +64,7 @@ TARGET_FORCE_N         = 10.0   # 柔顺控制目标接触力
 DAMPING                = 80.0   # 阻尼系数 ft_user，越大越粘
 SOFT_LIMIT_F_N         = 30.0   # 软限位 力 (N)
 SOFT_LIMIT_T_NM        = 5.0    # 软限位 力矩 (N·m)
-TOOL_FRAME_FOR_FT      = 1      # 力控坐标系：1=工具坐标系
+TOOL_FRAME_FOR_FT      = FT_FRAME_TOOL  # 力控坐标系：0=工具坐标系
 
 # 转动柔顺
 ROT_DAMPING            = 60.0   # 旋转轴阻尼系数（单位与平移略有不同，60 是保守起点）
@@ -239,7 +240,7 @@ def step3_configure_ft(robot):
     check(ret, "set_torque_sensor_soft_limit")
 
     # ── 力控坐标系 ──
-    print(f"\n  → set_ft_ctrl_frame({TOOL_FRAME_FOR_FT})  # 1=工具坐标系")
+    print(f"\n  → set_ft_ctrl_frame({TOOL_FRAME_FOR_FT})  # 0=工具坐标系")
     ret = robot.set_ft_ctrl_frame(TOOL_FRAME_FOR_FT)
     check(ret, "set_ft_ctrl_frame")
 

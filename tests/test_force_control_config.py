@@ -7,6 +7,8 @@ from robovision.robot.force_control import (
     AXIS_MX,
     AXIS_MY,
     AXIS_MZ,
+    FT_FRAME_TOOL,
+    FT_FRAME_WORLD,
     apply_ft_ctrl_config,
     ft_ctrl_config_args,
     prepare_force_control,
@@ -22,6 +24,10 @@ class ForceControlConfigTest(unittest.TestCase):
             (3, 1, 80, 0, 10, 0),
             ft_ctrl_config_args(axis=3, opt=1, damping=80.0, rebound=0.0, target_force=10.0, normal_track=0.0),
         )
+
+    def test_ft_frame_constants_match_sdk_docs(self):
+        self.assertEqual(0, FT_FRAME_TOOL)
+        self.assertEqual(1, FT_FRAME_WORLD)
 
     def test_apply_ft_ctrl_config_passes_six_positional_arguments(self):
         class _FakeRobot:
@@ -47,7 +53,7 @@ class ForceControlConfigTest(unittest.TestCase):
         self.assertEqual((0,), ret)
         self.assertEqual([(4, 0, 80, 0, 0, 0)], robot.calls)
 
-    def test_prepare_force_control_disables_ft_mode_and_zeros_sensor(self):
+    def test_prepare_force_control_disables_ft_mode_waits_and_zeros_sensor(self):
         class _FakeRobot:
             def __init__(self):
                 self.calls = []
@@ -73,19 +79,21 @@ class ForceControlConfigTest(unittest.TestCase):
                 return (0,)
 
         robot = _FakeRobot()
+        waits = []
 
-        prepare_force_control(robot)
+        prepare_force_control(robot, sleep_fn=waits.append)
 
         self.assertEqual(
             [
                 ("set_ft_ctrl_mode", 0),
                 ("clear_error",),
                 ("set_torque_sensor_mode", 1),
-                ("set_ft_ctrl_frame", 1),
+                ("set_ft_ctrl_frame", 0),
                 ("zero_end_sensor",),
             ],
             robot.calls,
         )
+        self.assertEqual([6.0], waits)
 
 
 if __name__ == "__main__":

@@ -48,6 +48,7 @@ from robovision.robot.force_control import (
     AXIS_MX,
     AXIS_MY,
     AXIS_MZ,
+    FT_FRAME_TOOL,
     apply_ft_ctrl_config,
     prepare_force_control,
 )
@@ -154,8 +155,7 @@ class ForceController:
     def setup(self):
         """初始化力传感器 + 配置柔顺参数 + 开启力控。"""
         logger.info("力控 setup 开始 ...")
-        self._check(prepare_force_control(self._rc, frame=1), "prepare_force_control")
-        time.sleep(0.5)
+        self._check(prepare_force_control(self._rc, frame=FT_FRAME_TOOL), "prepare_force_control")
 
         damping = self._cfg.get('damping', 80.0)
         target_force = self._cfg.get('target_force_n', 10.0)
