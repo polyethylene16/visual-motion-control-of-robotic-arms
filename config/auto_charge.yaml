@@ -1,0 +1,75 @@
+# 自动充电主流程配置 | Auto Charging Flow Configuration
+# 用法: python scripts/auto_charge_main.py --config config/auto_charge.yaml
+
+# ── 预设位姿文件路径（基座坐标系 coord 0, [x_mm, y_mm, z_mm, rx_deg, ry_deg, rz_deg]）──
+positions:
+  home: "data/charging/home_pose.txt"
+  gun_pre: "data/charging/gun_pre_pose.txt"
+  gun_return_pre: "data/charging/gun_return_pre_pose.txt"
+  charge_pre: "data/charging/charge_pre_pose.txt"
+
+# ── ArUco 定位码 reference（取枪 + 充电口，归枪不需要视觉定位）──
+aruco:
+  gun_dock:
+    marker_id: 1
+    aruco_ref: "data/charging/gun_dock_aruco_ref.txt"
+    tcp_ref: "data/charging/gun_dock_tcp_ref.txt"
+  charge_port:
+    marker_id: 2
+    aruco_ref: "data/charging/charge_port_aruco_ref.txt"
+    tcp_ref: "data/charging/charge_port_tcp_ref.txt"
+
+# ── 手眼标定 ──
+hand_eye: "data/handeye/hand_eye_result.txt"
+
+# ── 相机 / 机械臂 ──
+camera: "hikvision_mono"
+robot_driver: "jaka"
+
+# ── 运动参数 ──
+motion:
+  speed_fast: 10          # 路径点间快速移动 (%)
+  speed_approach: 4       # ArUco 视觉对准 (%)
+  speed_insert: 2         # 非力控插入/后退 (%)
+  max_trans_mm: 350.0     # 单次 oneshot 最大平移安全阈值 (mm)
+  max_rot_deg: 35.0       # 单次 oneshot 最大旋转安全阈值 (deg)
+  move_timeout_s: 30.0    # 单次运动超时 (s)
+
+# ── 插入 / 后退距离 (mm) ──
+distances:
+  gun_pickup_insert_mm: 50.0
+  gun_pickup_retract_mm: 60.0
+  charge_insert_mm: 80.0
+  charge_retract_mm: 100.0
+  gun_return_insert_mm: 50.0
+  gun_return_retract_mm: 60.0
+
+# ── 力控参数（贯穿 FORCE_INSERT → WAIT_CHARGING → FORCE_RETRACT）──
+force_control:
+  target_force_n: 10.0        # Z 轴恒力目标 (N)
+  damping: 80.0               # 阻尼系数
+  speed_mmps: 20.0            # 力控运动速度 (mm/s)
+  enable_xy_compliance: false  # 是否开 X/Y 轴柔顺
+  enable_rot_compliance: true  # 是否开 Rx/Ry 旋转柔顺
+  max_force_abort_n: 50.0     # 力超限则中止 (N)
+
+# ── ArUco 检测参数 ──
+detection:
+  max_attempts: 10        # 最多检测帧数
+  settle_frames: 3        # 连续稳定帧数
+  use_raw: false          # 是否用 RAW 检测模式
+
+# ── 重试策略 ──
+retry:
+  max_retries_per_step: 2
+
+# ── 鱼眼相机 stub（车辆检测）──
+vehicle_detection:
+  mode: "preset"          # "preset" | "file"
+  file_path: "data/charging/vehicle_signal.txt"
+  preset_value: 1
+
+# ── 双目相机 stub（粗定位）──
+stereo_camera:
+  mode: "file"            # "file" | "preset"
+  file_path: "data/charging/stereo_coarse_pose.txt"

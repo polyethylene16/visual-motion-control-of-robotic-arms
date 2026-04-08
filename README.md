@@ -414,6 +414,123 @@ python scripts/visual_servo_hybrid.py \
 
 这意味着它已经能作为近距离精对齐入口，但还不是最终插枪控制器；后续仍需要现场调参和更细的特征/限幅设计。
 
+## 自动充电主流程
+
+`scripts/auto_charge_main.py` 是端到端的全场景自动充电状态机，串联鱼眼来车检测、ArUco 视觉定位、力控插入和归枪流程。鱼眼/双目/力控等尚未集成的模块用 stub 接口预留，方便后续替换。
+
+### 整体流程
+
+```
+IDLE (等待来车)
+  → MOVE_TO_GUN_PRE          运动到取枪预定位
+  → ARUCO_GUN_ALIGN          ArUco 对准枪座定位码
+  → GUN_PICKUP_INSERT        沿工具 Z 轴磁吸取枪
+  → GUN_PICKUP_RETRACT       后退离开枪座
+  → MOVE_TO_CHARGE_PRE       运动到双目粗定位 / 充电预定位
+  → ARUCO_CHARGE_ALIGN       ArUco 对准充电口定位码
+  → FORCE_INSERT             开力控 + 插入充电口
+  → WAIT_CHARGING            保持力控等待充电
+  → FORCE_RETRACT            力控状态下回退
+  → FORCE_TEARDOWN           关闭力控
+  → MOVE_TO_GUN_RETURN_PRE   运动到归枪预定位
+  → GUN_RETURN_INSERT        沿工具 Z 轴归枪（无需视觉）
+  → GUN_RETURN_RETRACT       后退离开枪座
+  → MOVE_TO_HOME             回默认位
+  → DONE
+```
+
+每个状态出错会按 `retry.max_retries_per_step` 重试，超限则进入 `ABORTED` 并执行安全清理（关力控 → 断连）。
+
+### 关键设计
+
+- **沿工具 Z 轴移动统一用 `offset_pose_along_tool_axis()` + ABS 模式**：JAKA `linear_move` INCR 模式的参考坐标系 SDK 文档没有明确说明，因此读当前 TCP → 计算工具 Z 方向上的绝对目标 → ABS 模式运动，数学严格、不依赖 INCR 行为。`scripts/force_insert_z.py` 也已同步改为该方案。
+- **归枪不需要视觉定位**：归枪时手上带枪会遮挡 marker，且枪座位置固定，直接到预设位 + Z 轴插入即可。只有取枪需要 ArUco 对准。
+- **力控贯穿插入→保持→回退全程**：`FORCE_INSERT` 前 setup，`FORCE_RETRACT` 完成后才 teardown，回退也带力控，可安全脱离。
+- **两套独立的 ArUco reference**：取枪用 marker ID 1（枪座），充电口用 marker ID 2，分别保存 `aruco_ref` + `tcp_ref`。
+
+### 准备工作
+
+1. **采集两套 ArUco reference**（用现有 `oneshot_move_insert.py`，按 `r` 保存）：
+
+```bash
+# 采集枪座 reference
+python scripts/oneshot_move_insert.py --target-marker 1 \
+    --aruco-ref data/charging/gun_dock_aruco_ref.txt
+
+# 采集充电口 reference
+python scripts/oneshot_move_insert.py --target-marker 2 \
+    --aruco-ref data/charging/charge_port_aruco_ref.txt
+```
+
+`tcp_ref` 路径会自动从 `aruco_ref` 派生（替换 `aruco_pose_ref` → `tcp_ref`）。
+
+2. **示教各预设位姿**并保存到 `data/charging/`：
+   - `home_pose.txt` — 默认位
+   - `gun_pre_pose.txt` — 取枪预定位
+   - `gun_return_pre_pose.txt` — 归枪预定位
+   - `charge_pre_pose.txt` — 充电口粗定位（双目 stub 数据）
+
+格式：CSV 一行 `x_mm,y_mm,z_mm,rx_deg,ry_deg,rz_deg`。
+
+3. **配置 stub 数据**：
+   - `data/charging/vehicle_signal.txt` — 内容 `1` 表示有车
+   - `data/charging/stereo_coarse_pose.txt` — 双目粗定位姿（同上格式）
+
+### 运行
+
+```bash
+# 全流程正式运行
+python scripts/auto_charge_main.py
+
+# Dry run：不连接机械臂，仅打印动作
+python scripts/auto_charge_main.py --dry-run
+
+# 单步调试：每个状态前暂停等待 Enter
+python scripts/auto_charge_main.py --single-step --skip-vehicle
+
+# 跳过来车检测，立即开始
+python scripts/auto_charge_main.py --skip-vehicle
+
+# 从指定状态开始（调试用）
+python scripts/auto_charge_main.py --start-state MOVE_TO_CHARGE_PRE
+```
+
+主要参数：
+
+| 参数 | 说明 |
+|------|------|
+| `--config` | 流程配置文件路径（默认 `config/auto_charge.yaml`）|
+| `--dry-run` | 不执行运动，仅打印日志 |
+| `--start-state` | 从指定状态开始，状态名见 `ChargeState` 枚举 |
+| `--single-step` | 每步暂停等待 Enter |
+| `--skip-vehicle` | 跳过车辆检测立即开始 |
+| `--robot-ip` | 覆盖机械臂 IP |
+
+### 配置文件 `config/auto_charge.yaml`
+
+集中管理所有参数：
+
+| 节 | 说明 |
+|----|------|
+| `positions` | 各预设位姿文件路径（home / gun_pre / gun_return_pre / charge_pre）|
+| `aruco` | 取枪和充电口的 marker ID + reference 文件路径 |
+| `motion` | 速度分档（`speed_fast/approach/insert`）+ 安全阈值（`max_trans_mm/max_rot_deg`）|
+| `distances` | 各阶段插入/后退距离（mm）|
+| `force_control` | 目标力、阻尼、速度、X/Y/旋转柔顺开关、力超限阈值 |
+| `detection` | ArUco 检测帧数、稳定帧数、RAW 模式开关 |
+| `retry` | 每步最大重试次数 |
+| `vehicle_detection` | 鱼眼 stub：`preset` 直接返回，`file` 读文件 |
+| `stereo_camera` | 双目 stub：`file` 模式从文件读 6DOF 粗定位 |
+
+### 集成接口（待替换）
+
+| 模块 | 当前 stub | 接入点 |
+|------|----------|--------|
+| 鱼眼来车检测 | `VehicleDetector` 类，preset/file 模式 | 替换 `is_vehicle_present()` 实现 |
+| 双目粗定位 | `StereoPositioner` 类，file 模式 | 替换 `get_coarse_pose()` 实现 |
+| 充电完成检测 | `_handle_wait_charging` 直接 pass-through | 接入 BMS 信号或外部 IO |
+| 取枪到位检测 | TCP Z 位移量间接判断 | 加 DIO 检测磁吸状态 |
+
 ## 自动手眼采样
 
 `auto_handeye_collect.py` 现在不再依赖写死的绝对轨迹点，而是围绕一个给定的 TCP 中心位姿自动生成采样点。
