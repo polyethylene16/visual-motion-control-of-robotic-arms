@@ -63,10 +63,10 @@ class RobotBase(ABC):
         """设置运动速度比例 (0~100%)。默认 no-op，子类可覆盖。"""
         return 0
 
-    def set_coord_sys(self, coord: int) -> int:
-        """切换坐标系。默认 no-op，子类可覆盖。返回 0=成功。"""
+    def set_tool_id(self, tool_id: int) -> int:
+        """切换工具坐标系（0=法兰/无工具，N=工具N）。默认 no-op，子类可覆盖。返回 0=成功。"""
         return 0
 
-    def get_coord_sys(self) -> Optional[int]:
-        """读取当前坐标系编号。默认返回 None，子类可覆盖。"""
+    def get_tool_id(self) -> Optional[int]:
+        """读取当前工具坐标系编号。默认返回 None，子类可覆盖。"""
         return None

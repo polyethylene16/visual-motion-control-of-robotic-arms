@@ -51,7 +51,7 @@ logger = logging.getLogger(__name__)
 cv2.setNumThreads(1)
 cv2.setUseOptimized(True)
 
-BASE_COORD_SYS = 0
+BASE_TOOL_ID = 0
 MOVE_TIMEOUT = 30.0
 
 
@@ -291,18 +291,18 @@ def compute_pose_error(T_a, T_b):
     return trans_err, rot_err
 
 
-def ensure_coord_sys(robot, coord):
-    """切换并确认坐标系。"""
-    if not hasattr(robot, 'set_coord_sys'):
+def ensure_tool_id_simple(robot, tool_id):
+    """切换并确认工具坐标系（简化版，auto_charge_main 内部用）。"""
+    if not hasattr(robot, 'set_tool_id'):
         return True
     try:
-        ret = robot.set_coord_sys(coord)
+        ret = robot.set_tool_id(tool_id)
         ok = (ret == 0 or ret is True)
         if ok:
             time.sleep(0.2)
         return ok
     except Exception as exc:
-        logger.warning("坐标系切换失败: %s", exc)
+        logger.warning("工具坐标系切换失败: %s", exc)
         return False
 
 
@@ -487,7 +487,7 @@ class AutoChargeStateMachine:
                 self.robot.robot_powered()
             if hasattr(self.robot, 'robot_enable'):
                 self.robot.robot_enable()
-            ensure_coord_sys(self.robot, BASE_COORD_SYS)
+            ensure_tool_id_simple(self.robot, BASE_TOOL_ID)
             logger.info("机械臂已连接")
         else:
             logger.info("[DRY RUN] 不连接机械臂")
@@ -600,7 +600,7 @@ class AutoChargeStateMachine:
                 pass
         if self.robot:
             try:
-                ensure_coord_sys(self.robot, BASE_COORD_SYS)
+                ensure_tool_id_simple(self.robot, BASE_TOOL_ID)
                 self.robot.disconnect()
             except Exception:
                 pass

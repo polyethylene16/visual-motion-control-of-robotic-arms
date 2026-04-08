@@ -101,13 +101,13 @@ class ModbusRobot(RobotBase):
 
     # ——— 扩展方法（仅 Modbus 臂有） ———
 
-    def set_coord_sys(self, coord: int) -> int:
-        """切换坐标系：0=World, 1=Camera, 2=Flange。"""
+    def set_tool_id(self, tool_id: int) -> int:
+        """切换工具坐标系。"""
         self._ensure_driver()
-        return self._driver.arm_set_coord_sys(coord)
+        return self._driver.arm_set_coord_sys(tool_id)
 
-    def get_coord_sys(self) -> int:
-        """读取当前坐标系。"""
+    def get_tool_id(self) -> int:
+        """读取当前工具坐标系编号。"""
         self._ensure_driver()
         return self._driver.arm_get_coord_sys()
 

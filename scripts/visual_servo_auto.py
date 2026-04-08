@@ -6,10 +6,12 @@
 按 'a' 启动后，机械臂自动迭代逼近参考位置直到收敛。
 
 工作流：
-    1. 按 'r'：记录当前 ArUco 位姿为参考
+    1. 按 'r'：记录当前 ArUco 位姿为参考（同时保存 TCP 参考）
     2. 手动移开机械臂
     3. 按 'a'：启动自动伺服（自适应 gain，自动收敛）
     4. 收敛后自动停止，或按 'a' 手动停止
+    5. 按 'i'：沿充电枪工具 z 轴插入（临时切到 --insert-tool-id）
+    6. 按 'b'：回到参考 TCP（tool 0 下）
 
 自动伺服循环：
     detect → 误差 < 阈值? → 停止(成功)
@@ -42,14 +44,18 @@ if _ROOT not in sys.path:
 
 import cv2
 
-from robovision.geometry.transforms import matrix_to_pose
+from robovision.geometry.transforms import (
+    matrix_to_pose, pose_to_matrix, offset_pose_along_tool_axis,
+)
 from robovision.servo.core import (
     DEFAULT_GAIN, GAIN_MIN, GAIN_MAX, GAIN_STEP,
+    MAX_STEP_TRANS_MM, MAX_STEP_ROT_DEG,
     compute_step_pose, check_step_safety, execute_move,
-    adaptive_gain,
+    adaptive_gain, compute_pose_error,
 )
 from robovision.servo.osd import put_text, draw_servo_status, draw_status_bar
 from robovision.servo.session import ServoSession
+from robovision.robot.tool_coord import ensure_tool_id, check_oneshot_safety
 
 logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(name)s: %(message)s')
 logger = logging.getLogger(__name__)
@@ -92,6 +98,14 @@ def parse_args():
                         help=f'最大迭代步数（默认 {DEFAULT_MAX_STEPS}）')
     parser.add_argument('--timeout', type=float, default=DEFAULT_TIMEOUT_S,
                         help=f'总超时秒数（默认 {DEFAULT_TIMEOUT_S}）')
+    parser.add_argument('--insert-tool-id', type=int, default=2,
+                        help='按 i 时切到的工具坐标系 ID（默认 2，充电枪）')
+    parser.add_argument('--insert-cm', type=float, default=0.0,
+                        help='按 i 时沿插入工具 z 前进距离 cm（<=0 禁用 i 键）')
+    parser.add_argument('--max-trans', type=float, default=MAX_STEP_TRANS_MM,
+                        help=f'单次运动平移上限 mm（默认 {MAX_STEP_TRANS_MM}）')
+    parser.add_argument('--max-rot', type=float, default=MAX_STEP_ROT_DEG,
+                        help=f'单次运动旋转上限 deg（默认 {MAX_STEP_ROT_DEG}）')
     parser.add_argument('--debug', action='store_true')
     return parser.parse_args()
 
@@ -118,7 +132,12 @@ def main():
     win = f"视觉伺服 Auto [{args.camera}] ID={session.target_id}"
     cv2.namedWindow(win, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(win, 1280, 720)
-    logger.info("就绪。r=设参考  a=自动  m=手动步进  +/-=调gain  q=退出")
+    insert_enabled = args.insert_cm > 0
+    if insert_enabled:
+        logger.info("就绪。r=设参考  a=自动  m=手动步进  i=插入(tool %d, %.1fcm)  b=回参考  +/-=调gain  q=退出",
+                    args.insert_tool_id, args.insert_cm)
+    else:
+        logger.info("就绪。r=设参考  a=自动  m=手动步进  b=回参考  +/-=调gain  q=退出")
 
     def stop_auto(reason):
         nonlocal auto_mode, auto_step, lost_count
@@ -161,7 +180,11 @@ def main():
                                   moving, step_history, ref_set=session.ref_set,
                                   auto_mode=auto_mode, auto_step=auto_step,
                                   auto_max_steps=args.max_steps, trans_xyz=ref_trans_xyz)
-            keys_help = "a=Auto m=Move r=Ref +/-=Gain q=Quit"
+            keys_parts = ["a=Auto", "m=Move"]
+            if insert_enabled:
+                keys_parts.append("i=Insert")
+            keys_parts.extend(["b=Back", "r=Ref", "+/-=Gain", "q=Quit"])
+            keys_help = " ".join(keys_parts)
             draw_status_bar(vis, session.ref_set, session.robot_status_str, gain,
                             keys_help, auto_mode=auto_mode)
 
@@ -290,6 +313,80 @@ def main():
                     moving = False
                     if ok:
                         step_history.append((trans_err, rot_err))
+
+            elif key == ord('i'):
+                if moving or auto_mode:
+                    logger.warning("运动中或自动收敛中，'i' 暂时禁用")
+                    continue
+                if not insert_enabled:
+                    logger.warning("--insert-cm <= 0，'i' 已禁用")
+                    continue
+                if not session.robot_connected:
+                    logger.warning("机械臂未连接")
+                    continue
+
+                insert_mm = args.insert_cm * 10.0
+                moving = True
+                try:
+                    # ① 切到充电枪工具
+                    if not ensure_tool_id(session.robot, args.insert_tool_id,
+                                         label=f"tool {args.insert_tool_id}(插入工具)"):
+                        continue
+                    # ② 同一工具下读 TCP
+                    tcp_in_insert = session.robot.get_tcp_pose()
+                    if tcp_in_insert is None:
+                        logger.warning("读取插入工具 TCP 失败")
+                        continue
+                    # ③ 数学计算
+                    insert_target = offset_pose_along_tool_axis(
+                        tcp_in_insert, insert_mm, axis='z')
+                    safe, reason = check_oneshot_safety(
+                        abs(insert_mm), 0.0, args.max_trans, args.max_rot)
+                    if not safe:
+                        logger.warning(reason)
+                        continue
+                    logger.info("插入: %.1f mm 沿 tool %d z 轴",
+                                insert_mm, args.insert_tool_id)
+                    # ④ 同一工具下 ABS 移动
+                    execute_move(session.robot, insert_target)
+                finally:
+                    # ⑤ 切回 tool 0（法兰）
+                    ensure_tool_id(session.robot, 0, label="tool 0(法兰)")
+                    moving = False
+
+            elif key == ord('b'):
+                if moving or auto_mode:
+                    logger.warning("运动中或自动收敛中，'b' 暂时禁用")
+                    continue
+                if session.T_g2b_ref is None:
+                    logger.warning("未设置参考 TCP（按 r 先设参考）")
+                    continue
+                if not session.robot_connected:
+                    logger.warning("机械臂未连接")
+                    continue
+                if T_g2b_cur is None:
+                    logger.warning("未读到当前 TCP")
+                    continue
+
+                b_trans_err, b_rot_err = compute_pose_error(
+                    T_g2b_cur, session.T_g2b_ref)
+                safe, reason = check_oneshot_safety(
+                    b_trans_err, b_rot_err, args.max_trans, args.max_rot)
+                if not safe:
+                    logger.warning("%s（差值: %.1f mm / %.2f deg）",
+                                   reason, b_trans_err, b_rot_err)
+                    continue
+
+                back_target = matrix_to_pose(session.T_g2b_ref)
+                logger.info("回参考 TCP: X=%.2f Y=%.2f Z=%.2f (距离 %.1f mm)",
+                            back_target[0], back_target[1], back_target[2],
+                            b_trans_err)
+                if args.no_robot:
+                    logger.info("[DRY RUN] 不执行运动")
+                else:
+                    moving = True
+                    ok = execute_move(session.robot, back_target)
+                    moving = False
 
     finally:
         session.close()

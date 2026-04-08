@@ -273,9 +273,9 @@ def main():
                 ret = robot.set_speed(args.speed)
                 logger.info("速度设置 → %d%%: %s", args.speed,
                             "OK" if ret == 0 else f"失败({ret})")
-            if hasattr(robot, 'set_coord_sys'):
-                ret = robot.set_coord_sys(0)
-                logger.info("坐标系设置 → 0(法兰): %s",
+            if hasattr(robot, 'set_tool_id'):
+                ret = robot.set_tool_id(0)
+                logger.info("工具坐标系设置 → 0(法兰): %s",
                             "OK" if ret == 0 else f"失败({ret})")
         else:
             logger.warning("机械臂连接失败")

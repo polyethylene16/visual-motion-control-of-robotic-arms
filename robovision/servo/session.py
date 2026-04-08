@@ -82,9 +82,9 @@ class ServoSession:
                 if hasattr(self.robot, 'set_speed'):
                     ret = self.robot.set_speed(2)
                     logger.info("速度设置 → 2%%: %s", "OK" if ret == 0 else f"失败({ret})")
-                if hasattr(self.robot, 'set_coord_sys'):
-                    ret = self.robot.set_coord_sys(0)
-                    logger.info("坐标系设置 → 0(法兰): %s", "OK" if ret == 0 else f"失败({ret})")
+                if hasattr(self.robot, 'set_tool_id'):
+                    ret = self.robot.set_tool_id(0)
+                    logger.info("工具坐标系设置 → 0(法兰): %s", "OK" if ret == 0 else f"失败({ret})")
             else:
                 logger.warning("机械臂连接失败")
         else:

@@ -3,14 +3,14 @@
 一次性到位 + 插入运动 | One-Shot Move Insert
 
 检测 ArUco → 计算最终目标位姿 → 一次运动到基准位。
-可在任意时刻切到 2 号工具坐标系执行沿局部 z 轴的插入动作。
+可在任意时刻切到指定工具坐标系执行沿工具 z 轴的插入动作。
 
 工作流：
     1. 实时画面 + ArUco 检测
-    2. 按 'r'：记录当前 ArUco 位姿为参考，同时保存 0 坐标系下的参考 TCP
-    3. 在新的位置按 'm'：基于视觉结果一次运动回基准位（0 坐标系）
-    4. 按 'b'：直接回到按下 r 时保存的机械臂位置（0 坐标系）
-    5. 按 'i'：实时读取当前 2 号工具坐标系 TCP，沿局部 z 轴前进 --insert-cm
+    2. 按 'r'：记录当前 ArUco 位姿为参考，同时保存 tool 0（法兰）下的参考 TCP
+    3. 在新的位置按 'm'：基于视觉结果一次运动回基准位（tool 0）
+    4. 按 'b'：直接回到按下 r 时保存的机械臂位置（tool 0）
+    5. 按 'i'：切到插入工具坐标系，读 TCP，沿工具 z 轴前进 --insert-cm
     6. 按 'q' 退出
 
 用法：
@@ -58,10 +58,8 @@ DEFAULT_MAX_TRANS_MM = 350.0
 DEFAULT_MAX_ROT_DEG = 35.0
 DEFAULT_SPEED = 4
 MOVE_TIMEOUT = 30.0
-INSERT_COORD_SYS = 2
-BASE_COORD_SYS = 0
-COORD_SWITCH_TIMEOUT = 1.0
-COORD_SWITCH_SETTLE_SEC = 0.2
+INSERT_TOOL_ID = 2
+BASE_TOOL_ID = 0
 
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
 _FONT_SCALE = 0.65
@@ -110,73 +108,9 @@ def execute_move(robot, step_pose_6dof, timeout=MOVE_TIMEOUT):
     return ok
 
 
-def get_coord_sys(robot):
-    if robot is None or not hasattr(robot, 'get_coord_sys'):
-        return None
-    try:
-        return robot.get_coord_sys()
-    except Exception as exc:
-        logger.warning("读取坐标系失败: %s", exc)
-        return None
-
-
-def set_coord_sys(robot, coord, label=None):
-    if robot is None or not hasattr(robot, 'set_coord_sys'):
-        return True
-    try:
-        ret = robot.set_coord_sys(coord)
-    except Exception as exc:
-        logger.warning("坐标系切换到 %s 失败: %s", coord, exc)
-        return False
-
-    ok = (ret == 0 or ret is True)
-    desc = label or str(coord)
-    if ok:
-        logger.info("坐标系设置 → %s", desc)
-    else:
-        logger.warning("坐标系设置失败 → %s (%s)", desc, ret)
-    return ok
-
-
-def ensure_coord_sys(robot, coord, label=None,
-                     timeout=COORD_SWITCH_TIMEOUT,
-                     settle_sec=COORD_SWITCH_SETTLE_SEC):
-    """切换并等待坐标系真正生效，避免读位姿或发运动时仍处于旧坐标系。"""
-    if robot is None:
-        return False
-    if not set_coord_sys(robot, coord, label=label):
-        return False
-
-    deadline = time.time() + float(timeout)
-    last_coord = None
-    while time.time() < deadline:
-        last_coord = get_coord_sys(robot)
-        if last_coord == coord:
-            if settle_sec > 0:
-                time.sleep(float(settle_sec))
-            return True
-        time.sleep(0.05)
-
-    logger.warning("坐标系切换超时，期望=%s 实际=%s", coord, last_coord)
-    return False
-
-
-def get_tcp_pose_in_coord(robot, coord, label=None):
-    prev_coord = get_coord_sys(robot)
-    changed = prev_coord is not None and prev_coord != coord
-
-    if changed and not ensure_coord_sys(robot, coord, label=label):
-        return None
-
-    try:
-        pose = robot.get_tcp_pose()
-    except Exception as exc:
-        logger.warning("读取 %s TCP 失败: %s", label or coord, exc)
-        pose = None
-
-    if changed and prev_coord is not None:
-        ensure_coord_sys(robot, prev_coord, label=f"恢复到 {prev_coord}")
-    return pose
+from robovision.robot.tool_coord import (
+    ensure_tool_id, get_tcp_pose_in_tool, check_oneshot_safety,
+)
 
 
 def parse_args():
@@ -212,18 +146,6 @@ def parse_args():
     return parser.parse_args()
 
 
-def check_oneshot_safety(trans_mm, rot_deg, max_trans, max_rot):
-    if trans_mm > max_trans:
-        return False, (f"平移 {trans_mm:.1f} mm 超过阈值 {max_trans:.1f} mm，"
-                       "请手动移近后重试或增大 --max-trans")
-    if rot_deg > max_rot:
-        return False, (f"旋转 {rot_deg:.2f} deg 超过阈值 {max_rot:.1f} deg，"
-                       "请手动调整姿态后重试或增大 --max-rot")
-    return True, ""
-
-
-def make_insert_pose(tool_ref_pose, insert_mm):
-    return offset_pose_along_tool_axis(tool_ref_pose, float(insert_mm), axis='z')
 
 
 def main():
@@ -271,7 +193,7 @@ def main():
                 ret = robot.set_speed(args.speed)
                 logger.info("速度设置 → %d%%: %s", args.speed,
                             "OK" if ret == 0 else f"失败({ret})")
-            ensure_coord_sys(robot, BASE_COORD_SYS, label=f"{BASE_COORD_SYS}(初始坐标系)")
+            ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(法兰)")
         else:
             logger.warning("机械臂连接失败")
     else:
@@ -483,7 +405,7 @@ def main():
                 if args.no_robot:
                     logger.info("[DRY RUN] 不执行回基准位运动")
                 else:
-                    if not ensure_coord_sys(robot, BASE_COORD_SYS, label=f"{BASE_COORD_SYS}(基准运动坐标系)"):
+                    if not ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(法兰)"):
                         continue
                     moving = True
                     ok = execute_move(robot, final_pose)
@@ -535,7 +457,7 @@ def main():
                 if args.no_robot:
                     logger.info("[DRY RUN] 不执行回 r 点位运动")
                 else:
-                    if not ensure_coord_sys(robot, BASE_COORD_SYS, label=f"{BASE_COORD_SYS}(回r点位坐标系)"):
+                    if not ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(回参考点)"):
                         continue
                     moving = True
                     ok = execute_move(robot, back_pose)
@@ -554,13 +476,13 @@ def main():
                     logger.warning("机械臂未连接，无法读取当前 2 号工具坐标系 TCP")
                     continue
 
-                current_tool_pose = get_tcp_pose_in_coord(
-                    robot, INSERT_COORD_SYS, label=f"{INSERT_COORD_SYS}(插入坐标系实时TCP)")
+                current_tool_pose = get_tcp_pose_in_tool(
+                    robot, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)")
                 if current_tool_pose is None:
                     logger.warning("无法读取当前 2 号工具坐标系 TCP")
                     continue
 
-                insert_pose = make_insert_pose(current_tool_pose, insert_mm)
+                insert_pose = offset_pose_along_tool_axis(current_tool_pose, float(insert_mm), axis='z')
                 safe, reason = check_oneshot_safety(abs(insert_mm), 0.0, args.max_trans, args.max_rot)
                 if not safe:
                     logger.warning(reason)
@@ -576,7 +498,7 @@ def main():
                 if args.no_robot:
                     logger.info("[DRY RUN] 不执行插入运动")
                 else:
-                    if not ensure_coord_sys(robot, INSERT_COORD_SYS, label=f"{INSERT_COORD_SYS}(插入坐标系)"):
+                    if not ensure_tool_id(robot, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)"):
                         continue
                     moving = True
                     ok = execute_move(robot, insert_pose)
@@ -591,7 +513,7 @@ def main():
                         logger.info("  插入后坐标系2 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
                                     *tcp_after_insert)
 
-                    ensure_coord_sys(robot, BASE_COORD_SYS, label=f"{BASE_COORD_SYS}(恢复基准坐标系)")
+                    ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(法兰)")
 
     finally:
         stop_event.set()

@@ -193,17 +193,17 @@ class JAKARobot(RobotBase):
                     speed_pct, ratio, self._speed_mmps, "OK" if ok == 0 else f"失败({ret})")
         return ok
 
-    def set_coord_sys(self, coord: int) -> int:
+    def set_tool_id(self, tool_id: int) -> int:
         """切换工具坐标系（0=法兰/无工具，N=工具N）。"""
         if not self._connected or self._robot is None:
             return -1
-        ret = self._robot.set_tool_id(coord)
+        ret = self._robot.set_tool_id(tool_id)
         ok = 0 if (ret[0] == 0) else ret[0]
         if ok != 0:
-            logger.warning("set_tool_id(%d) 失败: %s", coord, ret)
+            logger.warning("set_tool_id(%d) 失败: %s", tool_id, ret)
         return ok
 
-    def get_coord_sys(self) -> int:
+    def get_tool_id(self) -> int:
         """读取当前工具坐标系编号。"""
         if not self._connected or self._robot is None:
             return None
