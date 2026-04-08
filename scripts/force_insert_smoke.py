@@ -32,6 +32,22 @@ import os
 import sys
 import time
 
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from robovision.robot.force_control import (
+    AXIS_FX,
+    AXIS_FY,
+    AXIS_FZ,
+    AXIS_MX,
+    AXIS_MY,
+    AXIS_MZ,
+    apply_ft_ctrl_config,
+    ft_ctrl_config_args,
+    prepare_force_control,
+)
+
 # ─────────────────────────────────────────────────────────────────────────
 # 配置区（改这里）
 # ─────────────────────────────────────────────────────────────────────────
@@ -155,8 +171,8 @@ def step1_sensor_basic(robot):
     print("  → 校零前的读数：")
     print_force(robot, "before zero")
 
-    print("\n  → 调用 zero_end_sensor() ...")
-    check(robot.zero_end_sensor(), "zero_end_sensor")
+    print("\n  → reset 力控状态并调用 zero_end_sensor() ...")
+    check(prepare_force_control(robot, frame=TOOL_FRAME_FOR_FT), "prepare_force_control")
     time.sleep(0.5)
 
     print("\n  → 校零后的读数（理论上应该 ≈ 0）：")
@@ -233,27 +249,27 @@ def step3_configure_ft(robot):
     #   Python 我们假设是同样顺序，先 set 再 get 比对
     #
     # 本轮柔顺策略：
-    #   Z (axis=3)    : opt=1, ft_constant=10N → 主动压紧 (插入推力)
-    #   Rx/Ry (4,5)   : opt=1, ft_constant=0   → 任意外力矩都让步 → 端口角度偏差自动吸收
+    #   Z (axis=2)    : opt=1, ft_constant=10N → 主动压紧 (插入推力)
+    #   Rx/Ry (3,4)   : opt=1, ft_constant=0   → 任意外力矩都让步 → 端口角度偏差自动吸收
     #                                            （仅当 USE_ROT_COMPLIANCE=True 时）
-    #   Rz (axis=6)   : opt=0 (刚性)           → 防止充电枪绕自身轴线被扭转损坏接口
-    #   X/Y (1,2)     : 本轮仍 opt=0           → 保持"一次只引入一个新维度"的烟雾节奏
+    #   Rz (axis=5)   : opt=0 (刚性)           → 防止充电枪绕自身轴线被扭转损坏接口
+    #   X/Y (0,1)     : 本轮仍 opt=0           → 保持"一次只引入一个新维度"的烟雾节奏
     #                                            （X/Y 平移柔顺留给下一次迭代）
     print("\n  → 配置 6 个轴的力控参数：")
-    for axis in range(1, 7):
-        if axis == 3:  # Z 平移：目标力 10N
-            cfg = (axis, 1, DAMPING, 0.0, TARGET_FORCE_N, 0.0)
-        elif axis in (4, 5) and USE_ROT_COMPLIANCE:  # Rx, Ry：目标力矩 0（自适应对正）
-            cfg = (axis, 1, ROT_DAMPING, 0.0, 0.0, 0.0)
+    for axis in range(6):
+        if axis == AXIS_FZ:  # Z 平移：目标力 10N
+            cfg = ft_ctrl_config_args(axis, 1, DAMPING, 0.0, TARGET_FORCE_N, 0.0)
+        elif axis in (AXIS_MX, AXIS_MY) and USE_ROT_COMPLIANCE:  # Rx, Ry：目标力矩 0（自适应对正）
+            cfg = ft_ctrl_config_args(axis, 1, ROT_DAMPING, 0.0, 0.0, 0.0)
         else:  # X/Y/Rz 保持刚性
-            cfg = (axis, 0, DAMPING, 0.0, 0.0, 0.0)
+            cfg = ft_ctrl_config_args(axis, 0, DAMPING, 0.0, 0.0, 0.0)
         print(f"     set_ft_ctrl_config(axis={axis}) -> {cfg}")
-        ret = robot.set_ft_ctrl_config(cfg)
+        ret = apply_ft_ctrl_config(robot, *cfg)
         check(ret, f"set_ft_ctrl_config axis={axis}")
 
     # ── 读回来核对 ──
     print("\n  → 读回 6 个轴的配置（关键步骤！比对 set 进去的内容）：")
-    for axis in range(1, 7):
+    for axis in range(6):
         try:
             ret = robot.get_ft_ctrl_config(axis)
             print(f"     axis={axis}: {ret}")
@@ -261,10 +277,10 @@ def step3_configure_ft(robot):
             print(f"     axis={axis}: 读取异常 {e}")
 
     print("\n  ✅ 核对要点：")
-    print("     - axis=3 那一行的 ft_constant 是不是 10？damping 是不是 80？opt=1?")
+    print("     - axis=2 那一行的 ft_constant 是不是 10？damping 是不是 80？opt=1?")
     if USE_ROT_COMPLIANCE:
-        print(f"     - axis=4 / axis=5 的 opt 是不是 1？damping 是不是 {ROT_DAMPING}？")
-        print("     - axis=6 (Rz) 的 opt 必须仍是 0")
+        print(f"     - axis=3 / axis=4 的 opt 是不是 1？damping 是不是 {ROT_DAMPING}？")
+        print("     - axis=5 (Rz) 的 opt 必须仍是 0")
     print("     - opt 字段位置对不对？")
     print("     - 如果字段顺序不对，回来改 cfg tuple 的字段顺序再跑一遍")
 
@@ -289,8 +305,8 @@ def step4_static_compliance(robot):
     print("  - 旁边没有杂物")
     pause()
 
-    print("  → 重新校零（防止 Step 2 累积的姿态偏移影响）")
-    check(robot.zero_end_sensor(), "zero_end_sensor")
+    print("  → 重新 reset 力控状态并校零（防止上次柔顺/告警残留）")
+    check(prepare_force_control(robot, frame=TOOL_FRAME_FOR_FT), "prepare_force_control")
     time.sleep(0.3)
 
     # 节卡有两种模式：

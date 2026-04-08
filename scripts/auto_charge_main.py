@@ -41,6 +41,16 @@ from robovision.geometry.transforms import (
     offset_pose_along_tool_axis,
 )
 from robovision.robot import build_robot
+from robovision.robot.force_control import (
+    AXIS_FX,
+    AXIS_FY,
+    AXIS_FZ,
+    AXIS_MX,
+    AXIS_MY,
+    AXIS_MZ,
+    apply_ft_ctrl_config,
+    prepare_force_control,
+)
 from robovision.calibration.hand_eye import load_hand_eye_result
 from robovision.io.pose_file import load_pose_file
 from third_party.robot_driver.robot_driver_interface import CartesianPose
@@ -144,9 +154,7 @@ class ForceController:
     def setup(self):
         """初始化力传感器 + 配置柔顺参数 + 开启力控。"""
         logger.info("力控 setup 开始 ...")
-        self._check(self._rc.set_torque_sensor_mode(1), "set_torque_sensor_mode(1)")
-        self._check(self._rc.set_ft_ctrl_frame(1), "set_ft_ctrl_frame(工具坐标系)")
-        self._check(self._rc.zero_end_sensor(), "zero_end_sensor")
+        self._check(prepare_force_control(self._rc, frame=1), "prepare_force_control")
         time.sleep(0.5)
 
         damping = self._cfg.get('damping', 80.0)
@@ -154,26 +162,26 @@ class ForceController:
         enable_xy = self._cfg.get('enable_xy_compliance', False)
         enable_rot = self._cfg.get('enable_rot_compliance', True)
 
-        # axis: 1=Fx 2=Fy 3=Fz 4=Mx 5=My 6=Mz
-        # set_ft_ctrl_config((axis, opt, damping, rebound, target_force, normal_track))
-        for axis in [1, 2]:  # X/Y
+        # axis: 0=Fx 1=Fy 2=Fz 3=Mx 4=My 5=Mz
+        # JAKA Python 绑定要求 6 个位置整数参数，而不是一个 tuple。
+        for axis in [AXIS_FX, AXIS_FY]:  # X/Y
             opt = 1 if enable_xy else 0
             self._check(
-                self._rc.set_ft_ctrl_config((axis, opt, damping, 0.0, 0.0, 0.0)),
+                apply_ft_ctrl_config(self._rc, axis, opt, damping, 0.0, 0.0, 0.0),
                 f"ft_ctrl axis={axis} {'ON' if opt else 'off'}")
         # Z — 恒力柔顺
         self._check(
-            self._rc.set_ft_ctrl_config((3, 1, damping, 0.0, target_force, 0.0)),
-            "ft_ctrl axis=3(Z) ON")
-        for axis in [4, 5]:  # Rx/Ry
+            apply_ft_ctrl_config(self._rc, AXIS_FZ, 1, damping, 0.0, target_force, 0.0),
+            f"ft_ctrl axis={AXIS_FZ}(Z) ON")
+        for axis in [AXIS_MX, AXIS_MY]:  # Rx/Ry
             opt = 1 if enable_rot else 0
             self._check(
-                self._rc.set_ft_ctrl_config((axis, opt, damping, 0.0, 0.0, 0.0)),
+                apply_ft_ctrl_config(self._rc, axis, opt, damping, 0.0, 0.0, 0.0),
                 f"ft_ctrl axis={axis} {'ON' if opt else 'off'}")
         # Rz — 始终刚性（防止枪旋转）
         self._check(
-            self._rc.set_ft_ctrl_config((6, 0, damping, 0.0, 0.0, 0.0)),
-            "ft_ctrl axis=6(Rz) off")
+            apply_ft_ctrl_config(self._rc, AXIS_MZ, 0, damping, 0.0, 0.0, 0.0),
+            f"ft_ctrl axis={AXIS_MZ}(Rz) off")
 
         self._check(self._rc.set_ft_ctrl_mode(1), "set_ft_ctrl_mode(1) 开柔顺")
         time.sleep(0.3)
