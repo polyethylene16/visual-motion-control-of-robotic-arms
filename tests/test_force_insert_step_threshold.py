@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 
-from scripts import force_insert_z
+from scripts import force_insert_step
 
 
 class _FakeRobot:
@@ -32,7 +32,7 @@ class ForceInsertThresholdTest(unittest.TestCase):
     def test_move_until_force_threshold_stops_when_fz_exceeds_threshold(self):
         robot = _FakeRobot([1.0, 4.0, 12.0])
 
-        result = force_insert_z.move_until_force_threshold(
+        result = force_insert_step.move_until_force_threshold(
             robot,
             total_distance_mm=1.0,
             step_mm=0.2,
@@ -48,7 +48,7 @@ class ForceInsertThresholdTest(unittest.TestCase):
     def test_move_until_force_threshold_stops_at_max_travel(self):
         robot = _FakeRobot([0.0, 0.0, 0.0])
 
-        result = force_insert_z.move_until_force_threshold(
+        result = force_insert_step.move_until_force_threshold(
             robot,
             total_distance_mm=0.5,
             step_mm=0.2,
@@ -63,7 +63,7 @@ class ForceInsertThresholdTest(unittest.TestCase):
     def test_append_log_row_creates_csv_with_expected_columns(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, "telemetry.csv")
-            force_insert_z.append_log_row(
+            force_insert_step.append_log_row(
                 path,
                 {
                     "step_index": 1,

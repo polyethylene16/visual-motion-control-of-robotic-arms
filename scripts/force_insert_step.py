@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-沿工具坐标系 Z 轴力控移动 5cm —— 最小可运行脚本
+位置步进插入 —— 小步 linear_move + 力阈值停止
 
-与 force_insert_smoke.py 的区别见文件末尾注释。
+方式：每次沿工具 Z 轴前进 step_mm，读取力传感器，力超过阈值即停。
+      不使用恒力柔顺，机械臂以纯位置控制运动。
+
+与 force_insert_constant.py 的区别：
+    - 本脚本：位置控制步进，被动读力判停，XY 方向无柔顺对中能力
+    - force_insert_constant.py：恒力柔顺驱动，机械臂主动施加恒力推进，XY 柔顺可被动对中
 
 运行：
-    /home/nvidia/data/conda/envs/transfuser/bin/python scripts/force_insert_z.py
+    /home/nvidia/data/conda/envs/transfuser/bin/python scripts/force_insert_step.py
 
 前提：
     [ ] 充电枪 TCP 已在 APP 中配置
     [ ] 力传感器已启用、负载已配置
-    [ ] Z+ 方向已通过 smoke 的 Step 2 确认是插入方向
+    [ ] Z+ 方向确认是插入方向
     [ ] 运动路径无障碍，急停在手边
 
 注意：jkrc linear_move 的 INCR 模式（move_mode=1）相对哪个坐标系，
@@ -113,7 +118,7 @@ LOG_FIELDS = [
 
 def build_default_log_path():
     os.makedirs(LOG_DIR, exist_ok=True)
-    return os.path.join(LOG_DIR, f"force_insert_z_{time.strftime('%Y%m%d_%H%M%S')}.csv")
+    return os.path.join(LOG_DIR, f"force_insert_step_{time.strftime('%Y%m%d_%H%M%S')}.csv")
 
 
 def append_log_row(path, row):
@@ -334,19 +339,13 @@ if __name__ == "__main__":
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 与 force_insert_smoke.py 的区别
+# 与 force_insert_constant.py 的区别
 # ═══════════════════════════════════════════════════════════════════════════
 #
-# 维度              force_insert_smoke.py              force_insert_z.py（本脚本）
+# 维度              force_insert_step.py（本脚本）       force_insert_constant.py
 # ──────────────── ──────────────────────────────── ──────────────────────────────
-# 目的             验证 API / 探明字段顺序 / 确认方向  直接执行力控移动，假设上述已知
-# 交互性           每步需按 ENTER 确认              全自动，无交互
-# 步骤数           5 个 Step，覆盖完整生命周期        单一流程，连接→力控→移动→断开
-# 运动量           Step2: Z+30mm 纯位置验证方向       Z+50mm 力控运动
-#                 Step4: Z+5mm @ 2mm/s 静态手推测试
-# API 验证         set 后立即 get 读回比对字段顺序     不验证，直接用
-# 旋转柔顺         可选 Rx/Ry 柔顺（USE_ROT_COMPLIANCE）  仅 Fz，其余刚性
-# 软限位           设置 30N / 5N·m                  未设置（依赖 APP 里的配置）
-# 用途定位         首次调试 / 机制不确定时跑           smoke 通过后的日常集成调用
-# 运动模式         INCR (move_mode=1)               offset_pose + ABS (move_mode=0)
-#                                                  原因: jkrc INCR 模式参考系不明确
+# 驱动方式         位置控制：小步 linear_move 步进       恒力柔顺：机械臂主动施加恒力推进
+# 力的作用         被动读力，仅做阈值判停               主动施力（Z 方向恒力）+ 阈值判停
+# XY 对中能力      无（纯位置控制）                    有（XY 方向开柔顺，可被动对中）
+# 运动指令         每步发 linear_move                  无运动指令，靠恒力自己推
+# 适用场景         位置精度高、不需要柔顺对中           需要柔顺对中、接触力控制的插入场景
