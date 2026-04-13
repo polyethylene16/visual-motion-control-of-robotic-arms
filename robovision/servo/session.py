@@ -20,7 +20,7 @@ from robovision.io.pose_file import load_pose_file, save_pose_file
 from robovision.geometry.transforms import (
     pose_to_matrix, matrix_to_pose, compute_new_tool_pose,
 )
-from robovision.visualization.aruco_overlay import draw_aruco_result
+from robovision.visualization.aruco_overlay import draw_aruco_result, draw_aruco_result_for_display, DISPLAY_MAX_WIDTH, DISPLAY_MAX_HEIGHT
 from robovision.servo.core import aruco_to_matrix
 
 logger = logging.getLogger(__name__)
@@ -120,8 +120,23 @@ class ServoSession:
 
         return frame, aruco_result, target_data, tcp, T_g2b_cur
 
-    def draw_aruco(self, frame, aruco_result, tcp):
-        """绘制 ArUco 可视化叠加层。"""
+    def draw_aruco(self, frame, aruco_result, tcp, scaled=True):
+        """
+        绘制 ArUco 可视化叠加层。
+
+        Args:
+            scaled: True 使用 draw_aruco_result_for_display（缩放后绘制，字体更大），
+                    False 使用 draw_aruco_result（原图绘制，配合外部 resize）
+        """
+        if scaled:
+            return draw_aruco_result_for_display(
+                frame, aruco_result, self.intrinsics,
+                robot_pose=tcp,
+                use_kalman=False,
+                robot_connected=self.robot_connected,
+                max_width=DISPLAY_MAX_WIDTH,
+                max_height=DISPLAY_MAX_HEIGHT,
+            )
         return draw_aruco_result(
             frame, aruco_result, self.intrinsics,
             robot_pose=tcp,

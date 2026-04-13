@@ -66,7 +66,7 @@ def parse_args():
     parser.add_argument('--robot-ip', type=str, default=None,
                         help='机械臂 IP（覆盖 config/robot.yaml）')
     parser.add_argument('--robot-driver', type=str, default=None,
-                        choices=['jaka', 'modbus', 'crp'],
+                        choices=['jaka', 'modbus', 'crp', 'keba'],
                         help='机械臂驱动类型')
     parser.add_argument('--no-robot', action='store_true',
                         help='不连接机械臂，仅打印计算结果')
@@ -103,7 +103,7 @@ def main():
 
             vis = session.draw_aruco(frame, aruco_result, tcp)
             h, w = vis.shape[:2]
-            y = 35 + len(aruco_result) * 100 + 80
+            y = 35 + len(aruco_result) * 58 + 40  # 调整间距以匹配 draw_aruco_result 的布局
 
             if not target_data:
                 put_text(vis, f"ID{session.target_id} NOT DETECTED", y, (0, 0, 255))
@@ -129,10 +129,8 @@ def main():
             draw_status_bar(vis, session.ref_set, session.robot_status_str, gain,
                             "r=Ref m=Move +/-=Gain q=Quit")
 
-            # 显示
-            scale = 0.4
-            disp = cv2.resize(vis, (int(w * scale), int(h * scale)))
-            cv2.imshow(win, disp)
+            # 显示（draw_aruco 已内部缩放到 DISPLAY_MAX_WIDTH/HEIGHT）
+            cv2.imshow(win, vis)
             key = cv2.waitKey(1) & 0xFF
 
             if key in (ord('q'), 27):

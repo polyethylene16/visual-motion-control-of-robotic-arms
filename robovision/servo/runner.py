@@ -57,10 +57,10 @@ def build_frame_state(session) -> ServoFrameState:
 def render_frame(session, state: ServoFrameState, gain: float, moving: bool,
                  step_history: List[Tuple[float, float]], keys_help: str,
                  auto_mode: bool = False, auto_step: int = 0, auto_max_steps: int = 0):
-    """绘制统一 OSD，并返回缩放后的显示图。"""
-    vis = session.draw_aruco(state.frame, state.aruco_result, state.tcp)
+    """绘制统一 OSD，并返回显示图（已由 draw_aruco_result_for_display 缩放）。"""
+    vis = session.draw_aruco(state.frame, state.aruco_result, state.tcp, scaled=True)
     h, w = vis.shape[:2]
-    y = 35 + len(state.aruco_result) * 100 + 80
+    y = 35 + len(state.aruco_result) * 58 + 40  # 调整间距以匹配 draw_aruco_result 的布局
 
     if not state.target_data:
         put_text(vis, f"ID{session.target_id} NOT DETECTED", y, (0, 0, 255))
@@ -88,8 +88,8 @@ def render_frame(session, state: ServoFrameState, gain: float, moving: bool,
     draw_status_bar(vis, session.ref_set, session.robot_status_str, gain,
                     keys_help, auto_mode=auto_mode)
 
-    scale = 0.4
-    return cv2.resize(vis, (int(w * scale), int(h * scale)))
+    # draw_aruco 已内部缩放到 DISPLAY_MAX_WIDTH/HEIGHT，无需再次缩放
+    return vis
 
 
 def run_pbvs_step(session, state: ServoFrameState, gain: float, no_robot: bool = False):
