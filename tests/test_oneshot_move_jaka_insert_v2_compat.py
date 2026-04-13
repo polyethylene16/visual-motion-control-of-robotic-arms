@@ -122,6 +122,34 @@ class OneShotMoveJakaInsertV2CompatTest(unittest.TestCase):
         for text in labels:
             text.encode("ascii")
 
+        self.assertIn("1=ForceIn", labels[-1])
+        self.assertIn("3=ForceOut", labels[-1])
+
+    def test_parse_args_accepts_keba_force_retract_target(self):
+        args = script.parse_args(["--force-retract-target", "80", "--no-robot"])
+
+        self.assertEqual(80, args.force_retract_target)
+
+    def test_execute_keba_force_mode_calls_driver_force_api(self):
+        class _Robot:
+            def __init__(self):
+                self.calls = []
+
+            def move_force(self, mode, displace_target=0):
+                self.calls.append((mode, displace_target))
+                return True
+
+        robot = _Robot()
+
+        self.assertTrue(script.execute_keba_force_mode(robot, 3, displace_target=70))
+        self.assertEqual([(3, 70)], robot.calls)
+
+    def test_execute_keba_force_mode_fails_when_driver_does_not_support_it(self):
+        class _Robot:
+            pass
+
+        self.assertFalse(script.execute_keba_force_mode(_Robot(), 1))
+
     def test_takegun_reference_error_is_hidden_when_takegun_marker_missing(self):
         self.assertFalse(script.should_display_takegun_error(takegun_data=None))
         self.assertTrue(script.should_display_takegun_error(takegun_data=object()))

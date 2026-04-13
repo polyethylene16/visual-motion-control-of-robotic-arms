@@ -162,7 +162,8 @@ def build_overlay_text(
     labels.append(
         f"ONESHOT [{camera_name}] | {ref_str} | {robot_str} | "
         "r=InsRef m=InsAlign t=TakeRef l=TakeAlign b=Back "
-        "i=Insert o=Retract v=Mag f=TakeHome g=InsertHome u=Lift q=Quit"
+        "i=Insert o=Retract 1=ForceIn 3=ForceOut v=Mag "
+        "f=TakeHome g=InsertHome u=Lift q=Quit"
     )
     return labels
 
@@ -289,6 +290,22 @@ def execute_move(robot, step_pose_6dof, move_speed=10, timeout=MOVE_TIMEOUT):
         logger.warning("运动超时或失败")
     return ok
 
+
+def execute_keba_force_mode(robot, mode, displace_target=0):
+    """执行 KEBA mode_1/mode_3 力控动作。"""
+    move_force = getattr(robot, 'move_force', None)
+    if not callable(move_force):
+        logger.warning("当前机械臂驱动不支持 KEBA 力控模式")
+        return False
+
+    logger.info("执行 KEBA 力控模式%d...", int(mode))
+    ok = move_force(int(mode), displace_target=int(displace_target))
+    if ok:
+        logger.info("KEBA 力控模式%d已下发", int(mode))
+    else:
+        logger.warning("KEBA 力控模式%d下发失败", int(mode))
+    return bool(ok)
+
 def detect_raw(gray, aruco_detector, valid_ids, marker_sizes, K, dist):
     """检测：detectMarkers → cornerSubPix → solvePnP(IPPE_SQUARE) + 重投影误差。"""
     corners, ids, _ = aruco_detector.detectMarkers(gray)
@@ -379,6 +396,8 @@ def parse_args(argv=None):
                         help='使用 RAW 检测模式（IPPE_SQUARE，无 Kalman/SLERP 滤波）')
     parser.add_argument('--insert-cm', type=float, default=15,
                         help='按 i 时沿 2 号工具坐标系 z 轴前进距离（cm）')
+    parser.add_argument('--force-retract-target', type=int, default=70,
+                        help='按 3 执行 KEBA mode_3 力控拔枪的目标位移（默认 70）')
     parser.add_argument('--debug', action='store_true')
     return parser.parse_args(argv)
 
@@ -1000,6 +1019,38 @@ def main():
                                     *tcp_after_reverse_insert)
 
                     ensure_base_tool(robot, BASE_COORD_SYS, label=f"{BASE_COORD_SYS}(恢复基准坐标系)")
+            elif key == ord('1'):
+                if moving:
+                    logger.warning("运动中，请等待完成")
+                    continue
+                if not robot_connected:
+                    logger.warning("机械臂未连接，无法执行 KEBA 力控插枪")
+                    continue
+                if args.no_robot:
+                    logger.info("[DRY RUN] 不执行 KEBA 力控插枪")
+                    continue
+
+                moving = True
+                execute_keba_force_mode(robot, 1)
+                moving = False
+            elif key == ord('3'):
+                if moving:
+                    logger.warning("运动中，请等待完成")
+                    continue
+                if not robot_connected:
+                    logger.warning("机械臂未连接，无法执行 KEBA 力控拔枪")
+                    continue
+                if args.no_robot:
+                    logger.info("[DRY RUN] 不执行 KEBA 力控拔枪")
+                    continue
+
+                moving = True
+                execute_keba_force_mode(
+                    robot,
+                    3,
+                    displace_target=args.force_retract_target,
+                )
+                moving = False
             elif key == ord('u'):
                 if moving:
                     logger.warning("运动中，请等待完成")
