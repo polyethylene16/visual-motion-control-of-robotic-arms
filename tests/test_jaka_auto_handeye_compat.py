@@ -104,6 +104,77 @@ class AutoHandeyeRobotSpeedTest(unittest.TestCase):
 
         robot.set_speed.assert_called_once_with(15)
 
+    def test_apply_robot_speed_skips_base_noop_speed_hook(self):
+        from robovision.robot.base import RobotBase
+
+        class _ReadOnlyRobot(RobotBase):
+            def connect(self):
+                return True
+
+            def disconnect(self):
+                return None
+
+            def get_tcp_pose(self):
+                return (0, 0, 0, 0, 0, 0)
+
+            @property
+            def is_connected(self):
+                return True
+
+            def move_and_wait(self, target, timeout=30.0):
+                return False
+
+        robot = _ReadOnlyRobot()
+
+        self.assertEqual(0, auto_handeye_collect.apply_robot_speed(robot, 15))
+
+    def test_apply_robot_speed_skips_keba_unsupported_speed_hook(self):
+        class _KebaRobot:
+            def __init__(self):
+                self.set_speed_calls = []
+
+            def set_speed(self, speed_pct):
+                self.set_speed_calls.append(speed_pct)
+                return -1
+
+        _KebaRobot.__name__ = "KebaRobot"
+        robot = _KebaRobot()
+
+        self.assertEqual(0, auto_handeye_collect.apply_robot_speed(robot, 15))
+        self.assertEqual([], robot.set_speed_calls)
+
+
+class AutoHandeyeMoveWaitTest(unittest.TestCase):
+    def test_keba_move_with_display_uses_move_and_wait_arrival_check(self):
+        class _KebaRobot:
+            def __init__(self):
+                self.move_and_wait_calls = []
+                self.move_linear_calls = []
+
+            def move_and_wait(self, target, timeout=30.0):
+                self.move_and_wait_calls.append((target, timeout))
+                return True
+
+            def move_linear(self, target):
+                self.move_linear_calls.append(target)
+                return 0
+
+            def get_status(self):
+                return 1
+
+        _KebaRobot.__name__ = "KebaRobot"
+        robot = _KebaRobot()
+
+        ok = auto_handeye_collect.move_with_display(
+            robot,
+            [100.0, 200.0, 300.0, 1.0, 2.0, 3.0],
+            timeout=7.0,
+        )
+
+        self.assertTrue(ok)
+        self.assertEqual(1, len(robot.move_and_wait_calls))
+        self.assertEqual([], robot.move_linear_calls)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -47,9 +47,9 @@ cv2.setUseOptimized(True)
 # 采样策略定义（单位：毫米, 度）
 # ---------------------------------------------------------------------------
 
-DEFAULT_XY_SPAN_MM = 80.0
-DEFAULT_Z_DOWN_MM = 40.0
-DEFAULT_Z_UP_MM = 60.0
+DEFAULT_XY_SPAN_MM = 75.0
+DEFAULT_Z_DOWN_MM = 50.0
+DEFAULT_Z_UP_MM = 50.0
 DEFAULT_ROT_DEG = 6.0
 DEFAULT_ROT_Z_DEG = 6.0
 DEFAULT_ROBOT_SPEED_PCT = 20
@@ -60,6 +60,8 @@ MAX_DIRECT_STEP_ROT_DEG = 20.0
 def _supports_robot_method(robot, method_name):
     method = getattr(robot, method_name, None)
     if not callable(method):
+        return False
+    if type(robot).__name__ == "KebaRobot" and method_name == "set_speed":
         return False
 
     from robovision.robot.base import RobotBase
@@ -78,6 +80,10 @@ def robot_supports_auto_handeye_collect(robot):
 
 
 def apply_robot_speed(robot, speed_pct):
+    if not _supports_robot_method(robot, "set_speed"):
+        logger.info("当前机械臂驱动不支持速度设置，跳过 --robot-speed")
+        return 0
+
     speed_pct = max(0, min(100, int(speed_pct)))
     ret = robot.set_speed(speed_pct)
     if ret != 0:
@@ -85,6 +91,19 @@ def apply_robot_speed(robot, speed_pct):
     else:
         logger.info("机械臂速度设置为 %d%%", speed_pct)
     return ret
+
+
+def tcp_pose_to_mm(tcp_pose, robot_cfg):
+    """把 RobotBase TCP 位姿转换为本脚本内部使用的 mm/deg。"""
+    if tcp_pose is None:
+        return None
+    pose = [float(v) for v in tcp_pose]
+    unit = getattr(robot_cfg, 'tcp_position_unit', 'mm')
+    if unit == 'm':
+        pose[:3] = [v * 1000.0 for v in pose[:3]]
+    elif unit != 'mm':
+        raise ValueError(f"不支持的 TCP 位置单位: {unit}")
+    return pose
 
 
 def _pose_key(pose):
@@ -189,7 +208,7 @@ def parse_args(argv=None):
     parser.add_argument('--camera', type=str, default=None,
                         help='相机名称（默认使用 cameras.yaml 中的 default_camera）')
     parser.add_argument('--robot-driver', type=str, default=None,
-                        choices=['jaka', 'modbus', 'crp'],
+                        choices=['jaka', 'modbus', 'crp', 'keba'],
                         help='机械臂驱动类型（覆盖 config/robot.yaml）')
     parser.add_argument('--board-output', type=str, default='data/handeye/board_to_cam.txt',
                         help='棋盘格位姿输出文件')
@@ -216,7 +235,7 @@ def parse_args(argv=None):
                         help='运动后稳定等待时间（秒）')
     parser.add_argument('--move-timeout', type=float, default=30.0,
                         help='单次运动超时（秒）')
-    parser.add_argument('--reproj-threshold', type=float, default=2.0,
+    parser.add_argument('--reproj-threshold', type=float, default=1.0,
                         help='重投影误差阈值（像素），超过则跳过')
     parser.add_argument('--no-display', action='store_true',
                         help='不显示画面（SSH 无头模式）')
@@ -253,6 +272,9 @@ def move_with_display(robot, target_pose, timeout, camera=None,
         x=target_pose[0], y=target_pose[1], z=target_pose[2],
         rx=target_pose[3], ry=target_pose[4], rz=target_pose[5],
     )
+    if type(robot).__name__ == "KebaRobot":
+        return robot.move_and_wait(target, timeout=timeout)
+
     ret = robot.move_linear(target)
     if ret != 0:
         logger.warning("move_linear 指令下发失败 (ret=%d)", ret)
@@ -334,7 +356,8 @@ def main():
         K_small[1, :] *= disp_scale  # fy, cy
 
     # 记录 home 位姿
-    home_pose = robot.get_tcp_pose()
+    home_pose_raw = robot.get_tcp_pose()
+    home_pose = tcp_pose_to_mm(home_pose_raw, robot_cfg)
     if home_pose is None:
         logger.error("无法读取当前位姿，退出")
         camera.close()
@@ -388,7 +411,8 @@ def main():
             logger.info("[%02d/%02d] 移动到 pos=(%.1f,%.1f,%.1f)mm ori=(%.1f,%.1f,%.1f)°",
                         i + 1, total, x, y, z, rx, ry, rz)
 
-            current_pose = robot.get_tcp_pose()
+            current_pose_raw = robot.get_tcp_pose()
+            current_pose = tcp_pose_to_mm(current_pose_raw, robot_cfg)
             if current_pose is None:
                 logger.warning("[%02d] 无法读取当前 TCP，跳过", i + 1)
                 skipped_move += 1
@@ -496,7 +520,8 @@ def main():
                 continue
 
             # 读取并保存拍照后的实际 TCP 位姿，保证它与当前估计到的棋盘格结果一一对应。
-            tcp = robot.get_tcp_pose()
+            tcp_raw = robot.get_tcp_pose()
+            tcp = tcp_pose_to_mm(tcp_raw, robot_cfg)
             if tcp is None:
                 logger.warning("[%02d] 机械臂位姿读取失败，跳过", i + 1)
                 skipped_move += 1

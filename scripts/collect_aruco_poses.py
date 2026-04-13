@@ -40,7 +40,6 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 import cv2
-import numpy as np
 
 from robovision.cameras import build_camera
 from robovision.cameras.mecheye import MechEyeImageFolderCamera
@@ -50,7 +49,12 @@ from robovision.detection.aruco import ArucoDetector
 from robovision.robot import build_robot
 from robovision.io.pose_file import PoseFileWriter
 from robovision.io.image_saver import ImageSaver
-from robovision.visualization.aruco_overlay import draw_aruco_result
+from robovision.visualization.aruco_overlay import (
+    DISPLAY_MAX_HEIGHT,
+    DISPLAY_MAX_WIDTH,
+    draw_aruco_result,
+    draw_aruco_result_for_display,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -61,6 +65,29 @@ logger = logging.getLogger(__name__)
 # ARM64 优化
 cv2.setNumThreads(1)
 cv2.setUseOptimized(True)
+
+
+def tcp_pose_to_mm(tcp_pose, robot_cfg):
+    if tcp_pose is None:
+        return None
+    pose = [float(v) for v in tcp_pose]
+    unit = getattr(robot_cfg, 'tcp_position_unit', 'mm')
+    if unit == 'm':
+        pose[:3] = [v * 1000.0 for v in pose[:3]]
+    elif unit != 'mm':
+        raise ValueError(f"不支持的 TCP 位置单位: {unit}")
+    return pose
+
+
+def tcp_pose_mm_to_overlay_m(tcp_pose_mm):
+    if tcp_pose_mm is None:
+        return None
+    return [
+        float(tcp_pose_mm[0]) / 1000.0,
+        float(tcp_pose_mm[1]) / 1000.0,
+        float(tcp_pose_mm[2]) / 1000.0,
+        *[float(v) for v in tcp_pose_mm[3:]],
+    ]
 
 
 def parse_args():
@@ -74,7 +101,7 @@ def parse_args():
     parser.add_argument('--robot-ip', type=str, default=None,
                         help='机械臂 IP（覆盖 config/robot.yaml）')
     parser.add_argument('--robot-driver', type=str, default=None,
-                        choices=['jaka', 'modbus', 'crp'],
+                        choices=['jaka', 'modbus', 'crp', 'keba'],
                         help='机械臂驱动类型（覆盖 config/robot.yaml）')
     parser.add_argument('--image-folder', type=str, default=None,
                         help='Mech-Eye 离线图片文件夹路径（设置后以文件夹模式运行）')
@@ -184,8 +211,9 @@ def main():
 
         image_saver.save(raw_frame)
         if robot_pose:
-            logger.info("TCP: X=%.4f Y=%.4f Z=%.4f rx=%.2f ry=%.2f rz=%.2f",
-                        *robot_pose)
+            logger.info("TCP: X=%.2f Y=%.2f Z=%.2f mm rx=%.2f ry=%.2f rz=%.2f deg",
+                        robot_pose[0]*1000, robot_pose[1]*1000, robot_pose[2]*1000,
+                        robot_pose[3], robot_pose[4], robot_pose[5])
         logger.info("已保存 IDs: %s | 累计: %s | 图片: %d",
                     saved_ids, saved_counts, image_saver.count)
 
@@ -218,12 +246,13 @@ def main():
                 break
             raw_frame = frame.copy()
             aruco_result = detector.detect(frame, depth_map=depth)
-            robot_pose = robot.get_tcp_pose() if robot_connected else None
+            robot_pose_raw = robot.get_tcp_pose() if robot_connected else None
+            robot_pose = tcp_pose_to_mm(robot_pose_raw, robot_cfg)
 
             # 可视化 + 保存
-            vis = draw_aruco_result(
+            vis = draw_aruco_result_for_display(
                 frame, aruco_result, intrinsics,
-                robot_pose=robot_pose,
+                robot_pose=tcp_pose_mm_to_overlay_m(robot_pose),
                 robot_connected=robot_connected,
                 saved_counts=saved_counts,
                 saved_images=image_saver.count,
@@ -242,7 +271,7 @@ def main():
     # ——— 实时模式 ———
     win = f"ArUco 采集 [{args.camera}]"
     cv2.namedWindow(win, cv2.WINDOW_NORMAL)
-    cv2.resizeWindow(win, 1280, 720)
+    cv2.resizeWindow(win, DISPLAY_MAX_WIDTH, DISPLAY_MAX_HEIGHT)
 
     logger.info("已就绪。操作: s=保存 c=清空 r=重连机械臂 p=打印 q=退出")
 
@@ -260,16 +289,19 @@ def main():
                 continue
 
             aruco_result = detector.detect(frame, depth_map=depth)
-            robot_pose = robot.get_tcp_pose() if robot_connected and robot else None
+            robot_pose_raw = robot.get_tcp_pose() if robot_connected and robot else None
+            robot_pose = tcp_pose_to_mm(robot_pose_raw, robot_cfg)
 
-            vis = draw_aruco_result(
+            vis = draw_aruco_result_for_display(
                 frame, aruco_result, intrinsics,
-                robot_pose=robot_pose,
+                robot_pose=tcp_pose_mm_to_overlay_m(robot_pose),
+                use_kalman=not args.no_temporal_filter,
                 robot_connected=robot_connected,
                 saved_counts=saved_counts,
                 saved_images=image_saver.count,
             )
-            cv2.imshow(win, cv2.resize(vis, (1280, 720), interpolation=cv2.INTER_LINEAR))
+            cv2.resizeWindow(win, vis.shape[1], vis.shape[0])
+            cv2.imshow(win, vis)
             key = cv2.waitKey(1) & 0xFF
 
             if key in (ord('q'), 27):
@@ -296,8 +328,8 @@ def main():
                         print(f"  Euler(ZYX°): {e[0]:.2f} {e[1]:.2f} {e[2]:.2f}")
                     if robot_pose:
                         print(f"=== TCP: X={robot_pose[0]:.2f} Y={robot_pose[1]:.2f} "
-                              f"Z={robot_pose[2]:.2f} | rx={robot_pose[3]:.2f} "
-                              f"ry={robot_pose[4]:.2f} rz={robot_pose[5]:.2f}")
+                              f"Z={robot_pose[2]:.2f} mm | rx={robot_pose[3]:.2f} "
+                              f"ry={robot_pose[4]:.2f} rz={robot_pose[5]:.2f} deg")
     finally:
         cv2.destroyAllWindows()
         camera.close()

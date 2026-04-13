@@ -45,11 +45,33 @@ def set_tool_id(robot, tool_id, label=None):
 def ensure_tool_id(robot, tool_id, label=None,
                    timeout=TOOL_SWITCH_TIMEOUT,
                    settle_sec=TOOL_SWITCH_SETTLE_SEC):
-    """切换并轮询确认生效，避免读位姿或发运动时仍处于旧工具系。"""
+    """切换并轮询确认生效，避免读位姿或发运动时仍处于旧工具系。
+
+    如果机器人不支持工具坐标系切换（没有 set_tool_id 和 get_tool_id），
+    或者 set_tool_id 返回失败值，则直接返回 True，跳过相关操作。
+    """
     if robot is None:
         return False
+    # 检查机器人是否支持工具坐标系切换
+    has_set = hasattr(robot, 'set_tool_id')
+    has_get = hasattr(robot, 'get_tool_id')
+    if not has_set and not has_get:
+        # 机器人完全不支持工具坐标系，跳过
+        return True
+
+    # 先测试 set_tool_id 是否真的有效
+    if has_set:
+        test_id = robot.get_tool_id() if has_get else tool_id
+        test_ret = robot.set_tool_id(test_id if test_id is not None else tool_id)
+        if test_ret not in (0, True):  # 返回非成功值
+            logger.info("机器人声明不支持工具坐标系切换（ret=%s），跳过", test_ret)
+            return True
+
     if not set_tool_id(robot, tool_id, label=label):
         return False
+    if not has_get:
+        # 机器人支持设置但不支持读取，无法确认，直接返回
+        return True
     deadline = time.time() + float(timeout)
     last_id = None
     while time.time() < deadline:

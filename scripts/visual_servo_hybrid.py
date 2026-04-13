@@ -50,7 +50,7 @@ def parse_args():
     parser.add_argument('--target-marker', type=int, default=1, help='ArUco Marker ID（默认 1）')
     parser.add_argument('--robot-ip', type=str, default=None, help='机械臂 IP（覆盖 config/robot.yaml）')
     parser.add_argument('--robot-driver', type=str, default=None,
-                        choices=['jaka', 'modbus', 'crp'], help='机械臂驱动类型')
+                        choices=['jaka', 'modbus', 'crp', 'keba'], help='机械臂驱动类型')
     parser.add_argument('--no-robot', action='store_true', help='不连接机械臂，仅打印计算结果')
     parser.add_argument('--gain', type=float, default=DEFAULT_GAIN, help=f'PBVS 粗逼近 base gain（默认 {DEFAULT_GAIN}）')
     parser.add_argument('--fine-gain', type=float, default=0.12, help='精对齐阶段 gain（默认 0.12）')

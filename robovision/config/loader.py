@@ -113,9 +113,12 @@ class RobotConfig:
     """机械臂配置。"""
     ip: str
     sdk_path: str
-    driver: str = 'jaka'     # 'jaka' / 'modbus' / 'crp'
+    driver: str = 'jaka'     # 'jaka' / 'modbus' / 'crp' / 'keba'
     port: int = 502           # 仅 modbus 用
     so_path: str = ''         # crp: libRobotService.so 路径
+    kin_lib_path: str = ''    # keba: 正逆运动学共享库路径
+    apply_joint_mapping: bool = True
+    tcp_position_unit: str = 'mm'
     disable_hardware: bool = True  # crp: connect 参数
     timeout: int = 10
     pose_convention: str = 'ZYX'
@@ -248,6 +251,9 @@ class Config:
                 driver=drv,
                 port=d.get('port', 502),
                 so_path=d.get('so_path', ''),
+                kin_lib_path=d.get('kin_lib_path', ''),
+                apply_joint_mapping=d.get('apply_joint_mapping', True),
+                tcp_position_unit=d.get('tcp_position_unit', 'mm'),
                 disable_hardware=d.get('disable_hardware', True),
                 timeout=raw.get('timeout', d.get('timeout', 10)),
                 pose_convention=raw.get('pose_convention', d.get('pose_convention', 'ZYX')),
@@ -263,6 +269,9 @@ class Config:
             driver=driver or d.get('driver', 'jaka'),
             port=d.get('port', 502),
             so_path=d.get('so_path', ''),
+            kin_lib_path=d.get('kin_lib_path', ''),
+            apply_joint_mapping=d.get('apply_joint_mapping', True),
+            tcp_position_unit=d.get('tcp_position_unit', 'mm'),
             disable_hardware=d.get('disable_hardware', True),
             timeout=d.get('timeout', 10),
             pose_convention=d.get('pose_convention', 'ZYX'),

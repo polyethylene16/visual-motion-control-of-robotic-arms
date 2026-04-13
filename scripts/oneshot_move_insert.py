@@ -45,7 +45,7 @@ from robovision.geometry.transforms import (
 from robovision.robot import build_robot
 from robovision.calibration.hand_eye import load_hand_eye_result
 from robovision.io.pose_file import load_pose_file, save_pose_file
-from robovision.visualization.aruco_overlay import draw_aruco_result
+from robovision.visualization.aruco_overlay import draw_aruco_result_for_display, DISPLAY_MAX_WIDTH, DISPLAY_MAX_HEIGHT
 from third_party.robot_driver.robot_driver_interface import CartesianPose
 
 logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(name)s: %(message)s')
@@ -62,8 +62,8 @@ INSERT_TOOL_ID = 2
 BASE_TOOL_ID = 0
 
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
-_FONT_SCALE = 0.65
-_FONT_THICK = 2
+_FONT_SCALE = 0.5
+_FONT_THICK = 1
 
 
 def aruco_to_matrix(data: dict) -> np.ndarray:
@@ -94,6 +94,35 @@ def put_text(img, text, y, color=(200, 200, 200)):
     cv2.putText(img, text, (20, y), _FONT, _FONT_SCALE, color, _FONT_THICK)
 
 
+def tcp_pose_to_mm(tcp_pose, robot_cfg):
+    """把驱动返回的 TCP 位姿转换为本脚本内部统一使用的 mm/deg。"""
+    if tcp_pose is None:
+        return None
+    pose = [float(v) for v in tcp_pose]
+    unit = getattr(robot_cfg, 'tcp_position_unit', 'mm')
+    if unit == 'm':
+        pose[:3] = [v * 1000.0 for v in pose[:3]]
+    elif unit != 'mm':
+        raise ValueError(f"不支持的 TCP 位置单位: {unit}")
+    return pose
+
+
+def get_robot_tcp_pose_mm(robot, robot_cfg):
+    try:
+        return tcp_pose_to_mm(robot.get_tcp_pose(), robot_cfg)
+    except Exception as exc:
+        logger.debug("读取 TCP 失败: %s", exc)
+        return None
+
+
+def get_tcp_pose_in_tool_mm(robot, robot_cfg, tool_id, label=None):
+    try:
+        return tcp_pose_to_mm(get_tcp_pose_in_tool(robot, tool_id, label=label), robot_cfg)
+    except Exception as exc:
+        logger.debug("读取 tool %s TCP 失败: %s", label or tool_id, exc)
+        return None
+
+
 def execute_move(robot, step_pose_6dof, timeout=MOVE_TIMEOUT):
     cart = CartesianPose(
         x=step_pose_6dof[0], y=step_pose_6dof[1], z=step_pose_6dof[2],
@@ -121,12 +150,12 @@ def parse_args():
                         help='手眼标定结果文件（4x4 矩阵）')
     parser.add_argument('--aruco-ref', type=str, default='data/aruco/aruco_pose_ref.txt',
                         help='参考 ArUco 位姿文件')
-    parser.add_argument('--target-marker', type=int, default=1,
+    parser.add_argument('--target-marker', type=int, default=2,
                         help='ArUco Marker ID（默认 1）')
     parser.add_argument('--robot-ip', type=str, default=None,
                         help='机械臂 IP（覆盖 config/robot.yaml）')
     parser.add_argument('--robot-driver', type=str, default=None,
-                        choices=['jaka', 'modbus', 'crp'],
+                        choices=['jaka', 'modbus', 'crp', 'keba'],
                         help='机械臂驱动类型')
     parser.add_argument('--no-robot', action='store_true',
                         help='不连接机械臂，仅打印计算结果')
@@ -193,6 +222,8 @@ def main():
                 ret = robot.set_speed(args.speed)
                 logger.info("速度设置 → %d%%: %s", args.speed,
                             "OK" if ret == 0 else f"失败({ret})")
+            else:
+                logger.info("当前机械臂驱动不支持速度设置（KEBA 等）")
             ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(法兰)")
         else:
             logger.warning("机械臂连接失败")
@@ -269,21 +300,24 @@ def main():
             tcp = None
             T_g2b_cur = None
             if robot_connected:
-                try:
-                    tcp = robot.get_tcp_pose()
-                except Exception:
-                    pass
+                tcp = get_robot_tcp_pose_mm(robot, robot_cfg)
                 if tcp is not None:
                     T_g2b_cur = pose_to_matrix(tcp)
 
-            vis = draw_aruco_result(
+            # 先缩放到显示尺寸，再绘制 overlay
+            overlay_tcp = None
+            if tcp is not None:
+                overlay_tcp = [tcp[0] / 1000.0, tcp[1] / 1000.0, tcp[2] / 1000.0, *tcp[3:]]
+            vis = draw_aruco_result_for_display(
                 frame, aruco_result, intrinsics,
-                robot_pose=tcp,
+                robot_pose=overlay_tcp,
                 use_kalman=(not use_raw and use_temporal_filter),
                 robot_connected=robot_connected,
+                max_width=DISPLAY_MAX_WIDTH,
+                max_height=DISPLAY_MAX_HEIGHT,
             )
-            h_orig, w_orig = vis.shape[:2]
-            y = 35 + len(aruco_result) * 100 + 80
+            h_disp, w_disp = vis.shape[:2]
+            y = 35 + len(aruco_result) * 60 + 40
 
             if not target_data:
                 put_text(vis, f"ID{target_id} NOT DETECTED", y, (0, 0, 255))
@@ -355,11 +389,9 @@ def main():
             robot_str = "Robot:ON" if robot_connected else ("Robot:OFF(dry)" if args.no_robot else "Robot:OFF")
             ref_str = "Ref:SET" if ref_set else "Ref:NONE"
             status = f"ONESHOT+INSERT | {ref_str} | {robot_str} | r=Ref m=Move b=Back i=Insert q=Quit"
-            put_text(vis, status, h_orig - 20, (140, 140, 140))
+            put_text(vis, status, h_disp - 15, (140, 140, 140))
 
-            scale = 0.4
-            disp = cv2.resize(vis, (int(w_orig * scale), int(h_orig * scale)))
-            cv2.imshow(win, disp)
+            cv2.imshow(win, vis)
             key = cv2.waitKey(1) & 0xFF
 
             if key in (ord('q'), 27):
@@ -411,7 +443,7 @@ def main():
                     ok = execute_move(robot, final_pose)
                     moving = False
                     if ok:
-                        new_tcp = robot.get_tcp_pose()
+                        new_tcp = get_robot_tcp_pose_mm(robot, robot_cfg)
                         if new_tcp is not None:
                             T_g2b_after = pose_to_matrix(new_tcp)
                             residual_trans, residual_rot = compute_pose_error(
@@ -463,7 +495,7 @@ def main():
                     ok = execute_move(robot, back_pose)
                     moving = False
                     if ok:
-                        new_tcp = robot.get_tcp_pose()
+                        new_tcp = get_robot_tcp_pose_mm(robot, robot_cfg)
                         if new_tcp is not None:
                             logger.info("  回r点位后实际 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
                                         *new_tcp)
@@ -476,8 +508,8 @@ def main():
                     logger.warning("机械臂未连接，无法读取当前 2 号工具坐标系 TCP")
                     continue
 
-                current_tool_pose = get_tcp_pose_in_tool(
-                    robot, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)")
+                current_tool_pose = get_tcp_pose_in_tool_mm(
+                    robot, robot_cfg, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)")
                 if current_tool_pose is None:
                     logger.warning("无法读取当前 2 号工具坐标系 TCP")
                     continue
@@ -505,7 +537,7 @@ def main():
                     moving = False
 
                     try:
-                        tcp_after_insert = robot.get_tcp_pose()
+                        tcp_after_insert = get_robot_tcp_pose_mm(robot, robot_cfg)
                     except Exception:
                         tcp_after_insert = None
 

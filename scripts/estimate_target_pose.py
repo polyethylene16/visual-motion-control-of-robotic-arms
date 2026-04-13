@@ -48,7 +48,7 @@ from robovision.io.pose_file import load_pose_file, save_pose_file
 from robovision.geometry.transforms import (
     pose_to_matrix, matrix_to_pose, compute_new_tool_pose,
 )
-from robovision.visualization.aruco_overlay import draw_aruco_result
+from robovision.visualization.aruco_overlay import draw_aruco_result_for_display, DISPLAY_MAX_WIDTH, DISPLAY_MAX_HEIGHT
 
 logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(name)s: %(message)s')
 logger = logging.getLogger(__name__)
@@ -70,14 +70,14 @@ def parse_args():
     parser.add_argument('--robot-ip', type=str, default=None,
                         help='机械臂 IP（覆盖 config/robot.yaml）')
     parser.add_argument('--robot-driver', type=str, default=None,
-                        choices=['jaka', 'modbus', 'crp'],
+                        choices=['jaka', 'modbus', 'crp', 'keba'],
                         help='机械臂驱动类型（覆盖 config/robot.yaml）')
     parser.add_argument('--debug', action='store_true')
     return parser.parse_args()
 
 
 def _put(img, text, y, color=(200, 200, 200)):
-    cv2.putText(img, text, (20, y), cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2)
+    cv2.putText(img, text, (20, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 1)
 
 
 def _aruco_to_matrix(data: dict) -> np.ndarray:
@@ -167,14 +167,16 @@ def main():
             tcp = None
             if robot_connected:
                 tcp = robot.get_tcp_pose()
-            vis = draw_aruco_result(
+            vis = draw_aruco_result_for_display(
                 frame, aruco_result, intrinsics,
                 robot_pose=tcp,
                 use_kalman=False,
                 robot_connected=robot_connected,
+                max_width=DISPLAY_MAX_WIDTH,
+                max_height=DISPLAY_MAX_HEIGHT,
             )
             h, w = vis.shape[:2]
-            y = 35 + len(aruco_result) * 100 + 80  # 跳过 draw_aruco_result 已绘制的区域
+            y = 35 + len(aruco_result) * 60 + 40  # 缩放后调整间距
 
             if not target_data:
                 _put(vis, f"ID{target_id} NOT DETECTED", y, (0, 0, 255))
@@ -219,11 +221,9 @@ def main():
             ref_str = "Ref:SET" if T_aruco2cam_ref is not None else "Ref:NONE"
             robot_str = "Robot:ON" if robot_connected else "Robot:OFF"
             _put(vis, f"{ref_str} | {robot_str} | r=SetRef  s=Sample  q=Quit",
-                 h - 20, (140, 140, 140))
+                 h - 15, (140, 140, 140))
 
-            scale = 0.4
-            disp = cv2.resize(vis, (int(w * scale), int(h * scale)))
-            cv2.imshow(win, disp)
+            cv2.imshow(win, vis)
             key = cv2.waitKey(1) & 0xFF
 
             if key in (ord('q'), 27):

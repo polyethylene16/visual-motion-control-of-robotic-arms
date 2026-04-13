@@ -36,6 +36,7 @@ import numpy as np
 from robovision.cameras import CameraIntrinsics, build_camera
 from robovision.config.loader import get_config
 from robovision.detection.chessboard import ChessboardDetector
+from scripts.collect_handeye_data import draw_chessboard_result_for_display
 
 logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(name)s: %(message)s')
 logger = logging.getLogger(__name__)
@@ -118,22 +119,19 @@ def run_live(intrinsics: CameraIntrinsics, detector: ChessboardDetector, camera_
                     break
                 continue
 
-            result = detector.detect(frame)
-            vis = detector.draw_result(frame, result)
-
-            if result:
-                cv2.putText(vis, f"reproj={result['reproj_err']:.2f}px",
-                            (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 0), 2)
-
-            h = vis.shape[0]
             mean_err = float(np.mean(errors)) if errors else 0.0
-            cv2.putText(vis,
-                        f"样本={len(errors)} 均值reproj={mean_err:.2f}px | s=采集 q=退出",
-                        (20, h - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (200, 200, 200), 2)
-
-            scale = 0.4
-            disp = cv2.resize(vis, (int(vis.shape[1] * scale), int(vis.shape[0] * scale)))
-            cv2.imshow(win, disp)
+            result = detector.detect(frame)
+            vis = draw_chessboard_result_for_display(
+                frame,
+                result,
+                detector,
+                intrinsics,
+                saved_count=len(errors),
+                robot_connected=False,
+                reproj_ok=True,
+                status_text=f"Samples:{len(errors)} mean reproj={mean_err:.2f}px | s=Sample q=Quit",
+            )
+            cv2.imshow(win, vis)
             key = cv2.waitKey(1) & 0xFF
 
             if key in (ord('q'), 27):

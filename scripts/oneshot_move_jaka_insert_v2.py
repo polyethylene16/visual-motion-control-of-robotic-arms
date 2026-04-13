@@ -103,8 +103,8 @@ COORD_SWITCH_TIMEOUT = 1.0
 COORD_SWITCH_SETTLE_SEC = 0.2
 
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
-_FONT_SCALE = 0.65
-_FONT_THICK = 2
+_FONT_SCALE = 0.5
+_FONT_THICK = 1
 
 POS_1 = [-728.609, 91.052, 112.630, 151.346, 81.922, -24.409]
 BACKGUN_DIST = 148
@@ -138,6 +138,35 @@ def put_text(img, text, y, color=(200, 200, 200)):
     cv2.putText(img, text, (20, y), _FONT, _FONT_SCALE, color, _FONT_THICK)
 
 
+def should_display_takegun_error(takegun_data):
+    """Only show takegun alignment error when the takegun marker is visible."""
+    return takegun_data is not None
+
+
+def build_overlay_text(
+    insertgun_marker,
+    takegun_marker,
+    insertgun_data,
+    takegun_data,
+    ref_set,
+    ref_takegun_set,
+    robot_str,
+    camera_name,
+):
+    labels = []
+    if insertgun_data is None:
+        labels.append(f"Insert ID{insertgun_marker} NOT DETECTED")
+    if takegun_data is None:
+        labels.append(f"Take ID{takegun_marker} NOT DETECTED")
+    ref_str = f"InsertRef:{ref_set} TakeRef:{ref_takegun_set}"
+    labels.append(
+        f"ONESHOT [{camera_name}] | {ref_str} | {robot_str} | "
+        "r=InsRef m=InsAlign t=TakeRef l=TakeAlign b=Back "
+        "i=Insert o=Retract v=Mag f=TakeHome g=InsertHome u=Lift q=Quit"
+    )
+    return labels
+
+
 def tcp_pose_to_mm(tcp_pose, robot_cfg):
     """把 RobotBase TCP 位姿转换为本脚本内部使用的 mm/deg。"""
     if tcp_pose is None:
@@ -159,9 +188,23 @@ def get_robot_tcp_pose_mm(robot, robot_cfg):
         return None
 
 
+def tcp_pose_mm_to_overlay_m(tcp_pose_mm):
+    """共享 overlay 期望位置单位为 m；脚本内部仍使用 mm/deg。"""
+    if tcp_pose_mm is None:
+        return None
+    return [
+        float(tcp_pose_mm[0]) / 1000.0,
+        float(tcp_pose_mm[1]) / 1000.0,
+        float(tcp_pose_mm[2]) / 1000.0,
+        *[float(v) for v in tcp_pose_mm[3:]],
+    ]
+
+
 def supports_robot_method(robot, method_name):
     method = getattr(robot, method_name, None)
     if not callable(method):
+        return False
+    if type(robot).__name__ == "KebaRobot" and method_name in ("set_speed", "set_tool_id"):
         return False
 
     cls_method = getattr(type(robot), method_name, None)
@@ -189,6 +232,13 @@ def ensure_base_tool(robot, tool_id=BASE_COORD_SYS, label=None,
     ok = (ret == 0 or ret is True)
     desc = label or str(tool_id)
     if not ok:
+        try:
+            current_tool_id = robot.get_tool_id() if hasattr(robot, 'get_tool_id') else None
+        except Exception:
+            current_tool_id = None
+        if current_tool_id is None:
+            logger.info("机器人声明不支持工具坐标系切换（ret=%s），跳过", ret)
+            return True
         logger.warning("工具坐标系设置失败 → %s (%s)", desc, ret)
         return False
     logger.info("工具坐标系设置 → %s", desc)
@@ -513,7 +563,7 @@ def main():
             # 先缩放到显示尺寸，再绘制 overlay（避免高分辨率图上文字过小）
             vis = draw_aruco_result_for_display(
                 frame, aruco_result, intrinsics,
-                robot_pose=tcp,
+                robot_pose=tcp_pose_mm_to_overlay_m(tcp),
                 use_kalman=False,
                 robot_connected=robot_connected,
                 max_width=DISPLAY_MAX_WIDTH,
@@ -522,14 +572,20 @@ def main():
             h_disp, w_disp = vis.shape[:2]
             y = 35 + len(aruco_result) * 58 + 40  # 调整间距以匹配 draw_aruco_result 的布局
 
-            # 显示插枪Marker检测状态
-            if not insertgun_data:
-                put_text(vis, f"插枪 ID{insertgun_marker} NOT DETECTED", y, (0, 0, 255))
-                y += 40
-            # 显示取枪Marker检测状态
-            if not takegun_data:
-                put_text(vis, f"取枪 ID{takegun_marker} NOT DETECTED", y, (0, 0, 255))
-                y += 40
+            robot_str = "Robot:ON" if robot_connected else ("Robot:OFF(dry)" if args.no_robot else "Robot:OFF")
+            overlay_text = build_overlay_text(
+                insertgun_marker=insertgun_marker,
+                takegun_marker=takegun_marker,
+                insertgun_data=insertgun_data,
+                takegun_data=takegun_data,
+                ref_set=ref_set,
+                ref_takegun_set=ref_takegun_set,
+                robot_str=robot_str,
+                camera_name=args.camera,
+            )
+            for missing_label in overlay_text[:-1]:
+                put_text(vis, missing_label, y, (0, 0, 255))
+                y += 28
 
             # 计算插枪目标和误差
             T_g2b_target = None
@@ -580,15 +636,15 @@ def main():
                     err_color = (0, 200, 255)
                 else:
                     err_color = (0, 0, 255)
-                put_text(vis, f"插枪 Error: {display_trans:.2f} mm  {display_rot:.2f} deg", y, err_color)
+                put_text(vis, f"Insert Error: {display_trans:.2f} mm  {display_rot:.2f} deg", y, err_color)
                 y += 30
                 if ref_trans_xyz is not None:
-                    put_text(vis, f"  插枪 dX={ref_trans_xyz[0]:+.2f}  dY={ref_trans_xyz[1]:+.2f}  dZ={ref_trans_xyz[2]:+.2f} mm",
+                    put_text(vis, f"  Insert dX={ref_trans_xyz[0]:+.2f}  dY={ref_trans_xyz[1]:+.2f}  dZ={ref_trans_xyz[2]:+.2f} mm",
                              y, err_color)
                     y += 28
 
                 if target_pose is not None:
-                    put_text(vis, f"插枪 Target: X={target_pose[0]:.1f} Y={target_pose[1]:.1f} Z={target_pose[2]:.1f}",
+                    put_text(vis, f"Insert Target: X={target_pose[0]:.1f} Y={target_pose[1]:.1f} Z={target_pose[2]:.1f}",
                              y, (255, 200, 0))
                     y += 28
                     put_text(vis, f"           Rx={target_pose[3]:.2f} Ry={target_pose[4]:.2f} Rz={target_pose[5]:.2f}",
@@ -602,25 +658,25 @@ def main():
             display_trans_takegun = trans_err_takegun
             display_rot_takegun = rot_err_takegun
             ref_trans_xyz_takegun = None
-            if T_g2b_ref_takegun is not None and T_g2b_cur is not None:
+            if should_display_takegun_error(takegun_data) and T_g2b_ref_takegun is not None and T_g2b_cur is not None:
                 ref_trans_xyz_takegun, display_trans_takegun, display_rot_takegun = compute_pose_error_in_frame(T_g2b_cur, T_g2b_ref_takegun)
 
-            if display_trans_takegun is not None:
+            if should_display_takegun_error(takegun_data) and display_trans_takegun is not None:
                 if display_trans_takegun < 2.0:
                     err_color = (0, 255, 0)
                 elif display_trans_takegun < 10.0:
                     err_color = (0, 200, 255)
                 else:
                     err_color = (0, 0, 255)
-                put_text(vis, f"取枪 Error: {display_trans_takegun:.2f} mm  {display_rot_takegun:.2f} deg", y, err_color)
+                put_text(vis, f"Take Error: {display_trans_takegun:.2f} mm  {display_rot_takegun:.2f} deg", y, err_color)
                 y += 30
                 if ref_trans_xyz_takegun is not None:
-                    put_text(vis, f"  取枪 dX={ref_trans_xyz_takegun[0]:+.2f}  dY={ref_trans_xyz_takegun[1]:+.2f}  dZ={ref_trans_xyz_takegun[2]:+.2f} mm",
+                    put_text(vis, f"  Take dX={ref_trans_xyz_takegun[0]:+.2f}  dY={ref_trans_xyz_takegun[1]:+.2f}  dZ={ref_trans_xyz_takegun[2]:+.2f} mm",
                              y, err_color)
                     y += 28
 
                 if target_pose_takegun is not None:
-                    put_text(vis, f"取枪 Target: X={target_pose_takegun[0]:.1f} Y={target_pose_takegun[1]:.1f} Z={target_pose_takegun[2]:.1f}",
+                    put_text(vis, f"Take Target: X={target_pose_takegun[0]:.1f} Y={target_pose_takegun[1]:.1f} Z={target_pose_takegun[2]:.1f}",
                              y, (255, 100, 0))
                     y += 28
                     put_text(vis, f"           Rx={target_pose_takegun[3]:.2f} Ry={target_pose_takegun[4]:.2f} Rz={target_pose_takegun[5]:.2f}",
@@ -635,10 +691,7 @@ def main():
                 y += 30
 
             # 状态栏
-            robot_str = "Robot:ON" if robot_connected else ("Robot:OFF(dry)" if args.no_robot else "Robot:OFF")
-            ref_str = f"InsertRef:{ref_set} TakeRef:{ref_takegun_set}"
-            status = f"ONESHOT [{args.camera}] | {ref_str} | {robot_str} | r=插枪参考 m=插枪对准 t=取枪参考 l=取枪对准 b=回r点 i=插入 o=反插入 v=磁吸 f=取枪初始位置 g=插枪初始位置 u=法兰抬升 q=退出"
-            put_text(vis, status, h_disp - 20, (140, 140, 140))
+            put_text(vis, overlay_text[-1], h_disp - 15, (140, 140, 140))
 
             # 获取ar码估计位姿的z值
             if len(aruco_result) > 0:

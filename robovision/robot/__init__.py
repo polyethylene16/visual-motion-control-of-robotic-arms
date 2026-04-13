@@ -42,5 +42,16 @@ def build_robot(robot_cfg) -> RobotBase:
             sdk_path=robot_cfg.sdk_path,
             disable_hardware=robot_cfg.disable_hardware,
         )
+    elif driver == 'keba':
+        from robovision.robot.keba import KebaRobot
+        port = getattr(robot_cfg, 'port', 502)
+        kin_lib_path = getattr(robot_cfg, 'kin_lib_path', 'third_party/keba/RobotControlkeba.so')
+        return KebaRobot(
+            ip=robot_cfg.ip,
+            port=port,
+            kin_lib_path=kin_lib_path,
+            timeout=getattr(robot_cfg, 'timeout', 5.0),
+            apply_joint_mapping=getattr(robot_cfg, 'apply_joint_mapping', True),
+        )
     else:
         raise ValueError(f"未知 robot driver: {driver}")

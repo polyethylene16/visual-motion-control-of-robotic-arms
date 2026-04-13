@@ -49,7 +49,7 @@ from robovision.geometry.transforms import (
 from robovision.robot import build_robot
 from robovision.calibration.hand_eye import load_hand_eye_result
 from robovision.io.pose_file import load_pose_file, save_pose_file
-from robovision.visualization.aruco_overlay import draw_aruco_result
+from robovision.visualization.aruco_overlay import draw_aruco_result_for_display, DISPLAY_MAX_WIDTH, DISPLAY_MAX_HEIGHT
 from third_party.robot_driver.robot_driver_interface import CartesianPose
 
 logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(name)s: %(message)s')
@@ -65,8 +65,8 @@ DEFAULT_SPEED = 5
 MOVE_TIMEOUT = 30.0
 
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
-_FONT_SCALE = 0.65
-_FONT_THICK = 2
+_FONT_SCALE = 0.5
+_FONT_THICK = 1
 
 
 def aruco_to_matrix(data: dict) -> np.ndarray:
@@ -129,7 +129,7 @@ def parse_args():
     parser.add_argument('--robot-ip', type=str, default=None,
                         help='机械臂 IP（覆盖 config/robot.yaml）')
     parser.add_argument('--robot-driver', type=str, default=None,
-                        choices=['jaka', 'modbus', 'crp'],
+                        choices=['jaka', 'modbus', 'crp', 'keba'],
                         help='机械臂驱动类型')
     parser.add_argument('--no-robot', action='store_true',
                         help='不连接机械臂，仅打印计算结果')
@@ -295,15 +295,17 @@ def main():
                 if tcp is not None:
                     T_g2b_cur = pose_to_matrix(tcp)
 
-            # 在大图上绘制完整 ArUco 叠加（坐标轴、角点、位姿信息）
-            vis = draw_aruco_result(
+            # 先缩放到显示尺寸，再绘制 overlay
+            vis = draw_aruco_result_for_display(
                 frame, aruco_result, intrinsics,
                 robot_pose=tcp,
                 use_kalman=(not use_raw and use_temporal_filter),
                 robot_connected=robot_connected,
+                max_width=DISPLAY_MAX_WIDTH,
+                max_height=DISPLAY_MAX_HEIGHT,
             )
-            h_orig, w_orig = vis.shape[:2]
-            y = 35 + len(aruco_result) * 100 + 80
+            h_disp, w_disp = vis.shape[:2]
+            y = 35 + len(aruco_result) * 60 + 40
 
             if not target_data:
                 put_text(vis, f"ID{target_id} NOT DETECTED", y, (0, 0, 255))
@@ -368,12 +370,9 @@ def main():
             robot_str = "Robot:ON" if robot_connected else ("Robot:OFF(dry)" if args.no_robot else "Robot:OFF")
             ref_str = "Ref:SET" if ref_set else "Ref:NONE"
             status = f"ONESHOT | {ref_str} | {robot_str} | r=Ref m=Move q=Quit"
-            put_text(vis, status, h_orig - 20, (140, 140, 140))
+            put_text(vis, status, h_disp - 15, (140, 140, 140))
 
-            # resize 后显示
-            scale = 0.4
-            disp = cv2.resize(vis, (int(w_orig * scale), int(h_orig * scale)))
-            cv2.imshow(win, disp)
+            cv2.imshow(win, vis)
             key = cv2.waitKey(1) & 0xFF
 
             if key in (ord('q'), 27):

@@ -2,7 +2,7 @@
 # 支持多驱动并存，通过 default_driver 或命令行 --robot-driver 选择
 
 # 默认驱动（不传 --robot-driver 时使用）
-default_driver: modbus
+default_driver: keba
 
 # 共享参数
 timeout: 10
@@ -33,6 +33,18 @@ drivers:
     so_path: "third_party/crp_robot_sdk/libRobotService.so"
     sdk_path: "third_party/crp_robot_sdk"
     disable_hardware: true
+    network:
+      iface: eth0
+      local_ip: "192.168.1.132/24"
+      target_ip: "192.168.1.133"
+      delete_default_route: true
+
+  keba:
+    ip: "192.168.1.133"
+    port: 502
+    kin_lib_path: "third_party/keba/RobotControlkeba.so"
+    apply_joint_mapping: true
+    tcp_position_unit: "m"
     network:
       iface: eth0
       local_ip: "192.168.1.132/24"

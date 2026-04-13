@@ -18,6 +18,7 @@
 """
 
 import argparse
+import copy
 import logging
 import os
 import sys
@@ -30,6 +31,7 @@ import cv2
 import numpy as np
 
 from robovision.cameras import build_camera
+from robovision.cameras.base import CameraIntrinsics
 from robovision.config.loader import get_config
 from robovision.detection.chessboard import ChessboardDetector
 from robovision.robot import build_robot
@@ -41,6 +43,132 @@ logger = logging.getLogger(__name__)
 cv2.setNumThreads(1)
 cv2.setUseOptimized(True)
 
+DISPLAY_MAX_WIDTH = 1280
+DISPLAY_MAX_HEIGHT = 720
+FONT = cv2.FONT_HERSHEY_SIMPLEX
+FONT_SCALE = 0.5
+FONT_THICK = 1
+
+
+def put_text(vis, text, org, color=(220, 220, 220), scale=FONT_SCALE):
+    cv2.putText(vis, text, org, FONT, scale, color, FONT_THICK, cv2.LINE_AA)
+
+
+def tcp_pose_to_mm(tcp_pose, robot_cfg):
+    """把驱动返回的 TCP 位姿转换为采集文件统一使用的 mm/deg。"""
+    if tcp_pose is None:
+        return None
+    pose = [float(v) for v in tcp_pose]
+    unit = getattr(robot_cfg, 'tcp_position_unit', 'mm')
+    if unit == 'm':
+        pose[:3] = [v * 1000.0 for v in pose[:3]]
+    elif unit != 'mm':
+        raise ValueError(f"不支持的 TCP 位置单位: {unit}")
+    return pose
+
+
+def scale_intrinsics_for_display(intrinsics, scale_x, scale_y, width, height):
+    K = intrinsics.camera_matrix.copy()
+    K[0, :] *= scale_x
+    K[1, :] *= scale_y
+    return CameraIntrinsics(
+        camera_matrix=K,
+        dist_coeffs=intrinsics.dist_coeffs,
+        width=width,
+        height=height,
+        name=intrinsics.name,
+    )
+
+
+def scale_chessboard_result_for_display(result, scale_x, scale_y):
+    if result is None:
+        return None
+    scaled = copy.copy(result)
+    xy_scale = np.array([scale_x, scale_y], dtype=np.float64)
+    scaled["corners"] = np.ascontiguousarray(
+        np.asarray(result["corners"], dtype=np.float64) * xy_scale,
+        dtype=np.float32,
+    )
+    return scaled
+
+
+def draw_chessboard_result_for_display(
+    frame,
+    result,
+    detector,
+    intrinsics,
+    saved_count,
+    robot_connected,
+    reproj_ok,
+    status_text=None,
+    max_width=DISPLAY_MAX_WIDTH,
+    max_height=DISPLAY_MAX_HEIGHT,
+):
+    h, w = frame.shape[:2]
+    scale = min(float(max_width) / float(w), float(max_height) / float(h), 1.0)
+    disp_w = max(1, int(round(w * scale)))
+    disp_h = max(1, int(round(h * scale)))
+
+    if scale < 1.0:
+        vis = cv2.resize(frame, (disp_w, disp_h), interpolation=cv2.INTER_AREA)
+    else:
+        vis = frame.copy()
+
+    display_intrinsics = scale_intrinsics_for_display(
+        intrinsics, scale, scale, disp_w, disp_h
+    )
+    display_result = scale_chessboard_result_for_display(result, scale, scale)
+
+    if display_result is not None:
+        cv2.drawChessboardCorners(vis, detector.pattern_size, display_result['corners'], True)
+        axis_len = detector.square_size * 3
+        cv2.drawFrameAxes(
+            vis,
+            display_intrinsics.camera_matrix,
+            display_intrinsics.dist_coeffs,
+            display_result['rvec'],
+            display_result['tvec'],
+            axis_len,
+        )
+        proj_pts, _ = cv2.projectPoints(
+            detector.obj_pts,
+            display_result['rvec'],
+            display_result['tvec'],
+            display_intrinsics.camera_matrix,
+            display_intrinsics.dist_coeffs,
+        )
+        for pt in proj_pts.reshape(-1, 2):
+            cv2.circle(vis, (int(pt[0]), int(pt[1])), 2, (0, 0, 255), -1)
+
+        t = display_result['tvec'].flatten()
+        e = display_result['euler_zyx']
+        err = display_result['reproj_err']
+        if err < 1.0:
+            err_color = (0, 255, 0)
+        elif err < 2.0:
+            err_color = (0, 200, 255)
+        else:
+            err_color = (0, 0, 255)
+        put_text(vis, f"Board t(mm): X={t[0]:.2f} Y={t[1]:.2f} Z={t[2]:.2f}", (16, 32), (0, 255, 0))
+        put_text(vis, f"Board r(ZYX): {e[0]:.2f} {e[1]:.2f} {e[2]:.2f} deg", (16, 52), (0, 255, 0))
+        put_text(vis, f"reproj={err:.2f}px {'OK' if reproj_ok else 'TOO HIGH'}", (16, 72), err_color)
+    else:
+        put_text(vis, "NO CHESSBOARD", (16, 32), (0, 0, 255), scale=0.58)
+
+    robot_status = "Connected" if robot_connected else "Disconnected"
+    if status_text is None:
+        status_text = (
+            f"Saved:{saved_count} | Robot:{robot_status} | "
+            "s=Save c=Clear r=Reconnect q=Quit"
+        )
+    put_text(
+        vis,
+        status_text,
+        (16, vis.shape[0] - 16),
+        (200, 200, 200),
+    )
+    return vis
+
 
 def parse_args():
     parser = argparse.ArgumentParser(description='手眼标定数据采集')
@@ -49,7 +177,7 @@ def parse_args():
     parser.add_argument('--robot-ip', type=str, default=None,
                         help='机械臂 IP（覆盖 config/robot.yaml）')
     parser.add_argument('--robot-driver', type=str, default=None,
-                        choices=['jaka', 'modbus', 'crp'],
+                        choices=['jaka', 'modbus', 'crp', 'keba'],
                         help='机械臂驱动类型（覆盖 config/robot.yaml）')
     parser.add_argument('--board-output', type=str, default='data/handeye/board_to_cam.txt',
                         help='棋盘格位姿输出文件')
@@ -98,7 +226,7 @@ def main():
 
     win = f"棋盘格采集 [{args.camera}]"
     cv2.namedWindow(win, cv2.WINDOW_NORMAL)
-    cv2.resizeWindow(win, 1280, 720)
+    cv2.resizeWindow(win, DISPLAY_MAX_WIDTH, DISPLAY_MAX_HEIGHT)
     logger.info("就绪。s=保存 c=清空 r=重连机械臂 q=退出")
 
     try:
@@ -111,53 +239,26 @@ def main():
                 continue
 
             result = detector.detect(frame)
-            vis = detector.draw_result(frame, result)
-
             reproj_ok = False
             if result:
-                t = result['tvec'].flatten()
-                e = result['euler_zyx']
                 err = result['reproj_err']
-
-                # 投影点可视化：把 3D 角点用当前位姿投回图像，与检测点对比
-                proj_pts, _ = cv2.projectPoints(
-                    detector.obj_pts,
-                    result['rvec'], result['tvec'],
-                    intrinsics.camera_matrix, intrinsics.dist_coeffs,
-                )
-                for pt in proj_pts.reshape(-1, 2):
-                    cv2.circle(vis, (int(pt[0]), int(pt[1])), 4, (0, 0, 255), -1)  # 红点=投影点
-
-                # 颜色编码：绿(<1px) 黄(1~2px) 红(>2px)
                 if err < REPROJ_WARN:
-                    err_color = (0, 255, 0)
                     reproj_ok = True
                 elif err < REPROJ_BLOCK:
-                    err_color = (0, 200, 255)
                     reproj_ok = True
                 else:
-                    err_color = (0, 0, 255)
                     reproj_ok = False
 
-                cv2.putText(vis, f"t(mm): X={t[0]:.4f} Y={t[1]:.4f} Z={t[2]:.4f}",
-                            (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
-                cv2.putText(vis, f"Euler(ZYX): {e[0]:.2f} {e[1]:.2f} {e[2]:.2f}",
-                            (20, 70), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
-                cv2.putText(vis, f"reproj={err:.2f}px {'OK' if reproj_ok else 'TOO HIGH'}",
-                            (20, 100), cv2.FONT_HERSHEY_SIMPLEX, 0.8, err_color, 2)
-            else:
-                cv2.putText(vis, "棋盘格未检测到", (20, 40),
-                            cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 2)
-
-            img_h = vis.shape[0]
-            robot_status = "已连接" if robot_connected else "未连接"
-            cv2.putText(vis, f"已保存: {saved_count} 组 | 机械臂: {robot_status} | s=保存 c=清空 r=重连 q=退出",
-                        (20, img_h - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (200, 200, 200), 2)
-
-            # 缩放显示
-            scale = 0.4
-            disp = cv2.resize(vis, (int(vis.shape[1]*scale), int(vis.shape[0]*scale)))
-            cv2.imshow(win, disp)
+            vis = draw_chessboard_result_for_display(
+                frame,
+                result,
+                detector,
+                intrinsics,
+                saved_count=saved_count,
+                robot_connected=robot_connected,
+                reproj_ok=reproj_ok,
+            )
+            cv2.imshow(win, vis)
             key = cv2.waitKey(1) & 0xFF
 
             if key in (ord('q'), 27):
@@ -170,7 +271,8 @@ def main():
                     logger.warning("重投影误差 %.2fpx 过大（阈值 %.1fpx），跳过",
                                    result['reproj_err'], REPROJ_BLOCK)
                     continue
-                tcp = robot.get_tcp_pose() if robot_connected else None
+                tcp_raw = robot.get_tcp_pose() if robot_connected else None
+                tcp = tcp_pose_to_mm(tcp_raw, robot_cfg)
                 if tcp is None and robot_connected:
                     logger.warning("机械臂位姿无效，跳过")
                     continue

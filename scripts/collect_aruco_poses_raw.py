@@ -47,7 +47,7 @@ from robovision.detection.aruco import build_raw_aruco_detector, detect_raw_fram
 from robovision.robot import build_robot
 from robovision.io.pose_file import PoseFileWriter
 from robovision.io.image_saver import ImageSaver
-from robovision.visualization.aruco_overlay import draw_aruco_result
+from robovision.visualization.aruco_overlay import draw_aruco_result_for_display, DISPLAY_MAX_WIDTH, DISPLAY_MAX_HEIGHT
 
 logging.basicConfig(
     level=logging.INFO,
@@ -84,7 +84,7 @@ def parse_args():
     parser.add_argument('--no-robot', dest='robot', action='store_false',
                         help='不连接机械臂')
     parser.add_argument('--robot-driver', type=str, default=None,
-                        choices=['jaka', 'modbus', 'crp'],
+                        choices=['jaka', 'modbus', 'crp', 'keba'],
                         help='机械臂驱动类型（覆盖 config/robot.yaml）')
     parser.add_argument('--output-dir', type=str, default='data/aruco',
                         help='输出目录')
@@ -159,7 +159,9 @@ def main():
         if robot_pose is not None:
             robot_writer._append = (mode_w == 'a')
             robot_writer.open()
-            robot_writer.write(robot_pose)
+            # robot_pose 是米，文件格式需要 mm
+            robot_writer.write([robot_pose[0]*1000, robot_pose[1]*1000, robot_pose[2]*1000,
+                               robot_pose[3], robot_pose[4], robot_pose[5]])
             robot_writer.close()
 
         saved_ids = []
@@ -175,7 +177,9 @@ def main():
             if robot_pose is not None and mid in tcp_writers:
                 tcp_writers[mid]._append = (mode_w == 'a')
                 tcp_writers[mid].open()
-                tcp_writers[mid].write(robot_pose)
+                # robot_pose 是米，文件格式需要 mm
+                tcp_writers[mid].write([robot_pose[0]*1000, robot_pose[1]*1000, robot_pose[2]*1000,
+                                        robot_pose[3], robot_pose[4], robot_pose[5]])
                 tcp_writers[mid].close()
             saved_counts[mid] += 1
             saved_ids.append(mid)
@@ -185,8 +189,9 @@ def main():
 
         image_saver.save(raw_frame)
         if robot_pose:
-            logger.info("TCP: X=%.4f Y=%.4f Z=%.4f rx=%.2f ry=%.2f rz=%.2f",
-                        *robot_pose)
+            logger.info("TCP: X=%.2f Y=%.2f Z=%.2f mm rx=%.2f ry=%.2f rz=%.2f deg",
+                        robot_pose[0]*1000, robot_pose[1]*1000, robot_pose[2]*1000,
+                        robot_pose[3], robot_pose[4], robot_pose[5])
         logger.info("已保存 IDs: %s | 累计: %s | 图片: %d",
                     saved_ids, saved_counts, image_saver.count)
 
@@ -241,14 +246,16 @@ def main():
                 display_result[mid]['euler_m2c_zyx'] = sm_euler
                 display_result[mid]['tvec_m2c'] = sm_tvec.reshape(3, 1)
 
-            vis = draw_aruco_result(
+            vis = draw_aruco_result_for_display(
                 frame, display_result, intrinsics,
                 robot_pose=robot_pose,
                 robot_connected=robot_connected,
                 saved_counts=saved_counts,
                 saved_images=image_saver.count,
+                max_width=DISPLAY_MAX_WIDTH,
+                max_height=DISPLAY_MAX_HEIGHT,
             )
-            cv2.imshow(win, cv2.resize(vis, (1280, 720), interpolation=cv2.INTER_LINEAR))
+            cv2.imshow(win, vis)
             key = cv2.waitKey(1) & 0xFF
 
             if key in (ord('q'), 27):
@@ -274,9 +281,9 @@ def main():
                         print(f"  t(m): X={t[0]:.4f} Y={t[1]:.4f} Z={t[2]:.4f}")
                         print(f"  Euler(ZYX°): {e[0]:.2f} {e[1]:.2f} {e[2]:.2f}")
                     if robot_pose:
-                        print(f"=== TCP: X={robot_pose[0]:.4f} Y={robot_pose[1]:.4f} "
-                              f"Z={robot_pose[2]:.4f} | rx={robot_pose[3]:.2f} "
-                              f"ry={robot_pose[4]:.2f} rz={robot_pose[5]:.2f}")
+                        print(f"=== TCP: X={robot_pose[0]*1000:.2f} Y={robot_pose[1]*1000:.2f} "
+                              f"Z={robot_pose[2]*1000:.2f} mm | rx={robot_pose[3]:.2f} "
+                              f"ry={robot_pose[4]:.2f} rz={robot_pose[5]:.2f} deg")
     finally:
         cv2.destroyAllWindows()
         camera.close()

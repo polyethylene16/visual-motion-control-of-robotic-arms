@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import math
 import os
 import struct
 import threading
@@ -112,6 +113,8 @@ class KebaRobot(RobotBase):
     REG_JOINTDATA_WRITE = 15200
     REG_JOINTDATASENDSTATE_WRITE = 15212
     REG_POWERON_READ = 4
+    ARRIVAL_TRANS_TOL_M = 0.002
+    ARRIVAL_ROT_TOL_DEG = 1.0
 
     def __init__(
         self,
@@ -318,33 +321,70 @@ class KebaRobot(RobotBase):
             registers.extend(cls._float_to_registers(value))
         return registers
 
-    def _read_joint_pose(self) -> Optional[JointPose]:
-        """读取当前 6 轴关节角，单位：度。"""
-        if not self._connected or self._client is None:
-            return None
-
-        with self._lock:
+    def _ensure_connection(self) -> bool:
+        """确保连接有效，断线时尝试重连。"""
+        if self._connected and self._client is not None:
             try:
+                # 发送心跳请求测试连接
                 result = self._client.read_holding_registers(
-                    address=self.REG_JOINTDATA_READ,
-                    count=12,
+                    address=self.REG_POWERON_READ, count=1, slave=1
                 )
-            except ModbusException as exc:
-                logger.warning("KEBA 读取关节寄存器异常: %s", exc)
+                if not result.isError():
+                    return True
+            except Exception:
+                pass
+
+        # 连接失效，尝试重连
+        logger.warning("KEBA 连接失效，尝试重连...")
+        self.disconnect()
+        return self.connect()
+
+    def _read_joint_pose(self) -> Optional[JointPose]:
+        """读取当前 6 轴关节角，单位：度，带断线重连。"""
+        for attempt in range(2):  # 首次尝试 + 重连一次
+            if not self._connected and attempt > 0:
+                if not self._ensure_connection():
+                    return None
+
+            if not self._connected or self._client is None:
                 return None
+
+            with self._lock:
+                try:
+                    result = self._client.read_holding_registers(
+                        address=self.REG_JOINTDATA_READ,
+                        count=12,
+                    )
+                except (ConnectionError, OSError, ModbusException) as exc:
+                    if attempt == 0:
+                        logger.debug("KEBA 读取关节寄存器失败（尝试重连）: %s", exc)
+                        continue  # 尝试重连
+                    logger.warning("KEBA 读取关节寄存器失败: %s", exc)
+                    return None
+                except Exception as exc:
+                    if attempt == 0:
+                        logger.debug("KEBA 读取关节寄存器异常（尝试重连）: %s", exc)
+                        continue  # 尝试重连
+                    logger.warning("KEBA 读取关节寄存器异常: %s", exc)
+                    return None
+
+            if result.isError():
+                if attempt == 0:
+                    logger.debug("KEBA 读取关节寄存器错误（尝试重连）: %s", result)
+                    # 尝试重连
+                    if not self._ensure_connection():
+                        return None
+                    continue
+                logger.warning("KEBA 读取关节寄存器错误: %s", result)
+                return None
+
+            try:
+                return self._joint_from_registers(result.registers)
             except Exception as exc:
-                logger.warning("KEBA 读取关节寄存器失败: %s", exc)
+                logger.warning("KEBA 解析关节寄存器失败: %s", exc)
                 return None
 
-        if result.isError():
-            logger.warning("KEBA 读取关节寄存器失败: %s", result)
-            return None
-
-        try:
-            return self._joint_from_registers(result.registers)
-        except Exception as exc:
-            logger.warning("KEBA 解析关节寄存器失败: %s", exc)
-            return None
+        return None
 
     # ==================== Joint mapping ====================
 
@@ -380,6 +420,22 @@ class KebaRobot(RobotBase):
             Q5=joint.Q5,
             Q6=joint.Q6,
         )
+
+    # ==================== RobotBase API overrides ====================
+
+    def set_speed(self, speed_pct: int) -> int:
+        """KEBA 不支持速度设置。"""
+        logger.debug("KEBA 不支持速度设置")
+        return -1  # 返回非 0 表示失败/不支持
+
+    def set_tool_id(self, tool_id: int) -> int:
+        """KEBA 不支持工具坐标系切换。"""
+        logger.debug("KEBA 不支持工具坐标系切换")
+        return -1  # 返回非 0 表示失败/不支持
+
+    def get_tool_id(self) -> Optional[int]:
+        """KEBA 不支持工具坐标系读取。"""
+        return None  # 保持 None（已正确）
 
     # ==================== RobotBase required APIs ====================
 
@@ -460,6 +516,14 @@ class KebaRobot(RobotBase):
             logger.warning("KEBA 未连接，无法执行运动")
             return -1
 
+        # 检查电源状态，未上电则自动上电
+        power_status = self.get_power_status()
+        if power_status == 0:  # 未上电
+            logger.info("KEBA 未上电，自动上电...")
+            if not self.power_on():
+                logger.warning("KEBA 上电失败，无法执行运动")
+                return -1
+
         current_joint = self._read_joint_pose()
         if current_joint is None:
             return -1
@@ -522,18 +586,69 @@ class KebaRobot(RobotBase):
         motion_done = int(result.registers[0])
         return 0 if motion_done == 1 else 1
 
+    @staticmethod
+    def _angle_diff_deg(a: float, b: float) -> float:
+        return abs((float(a) - float(b) + 180.0) % 360.0 - 180.0)
+
+    def _target_reached(
+        self,
+        target,
+        trans_tol_m: float = ARRIVAL_TRANS_TOL_M,
+        rot_tol_deg: float = ARRIVAL_ROT_TOL_DEG,
+    ) -> bool:
+        """按 KEBA 的真实 TCP(m/deg) 校验脚本目标(mm/deg)是否已到位。"""
+        current = self.get_tcp_pose()
+        if current is None:
+            return False
+
+        target_xyz_m = (
+            float(target.x) / 1000.0,
+            float(target.y) / 1000.0,
+            float(target.z) / 1000.0,
+        )
+        trans_err = math.sqrt(
+            (float(current[0]) - target_xyz_m[0]) ** 2
+            + (float(current[1]) - target_xyz_m[1]) ** 2
+            + (float(current[2]) - target_xyz_m[2]) ** 2
+        )
+        rot_err = max(
+            self._angle_diff_deg(current[3], target.rx),
+            self._angle_diff_deg(current[4], target.ry),
+            self._angle_diff_deg(current[5], target.rz),
+        )
+        return trans_err <= float(trans_tol_m) and rot_err <= float(rot_tol_deg)
+
+    def _wait_until_target_reached(self, target, timeout: float) -> bool:
+        deadline = time.time() + float(timeout)
+        while time.time() < deadline:
+            if self._target_reached(target):
+                return True
+            self.get_status()
+            time.sleep(0.05)
+        return self._target_reached(target)
+
     def move_and_wait(self, target, timeout: float = 30.0) -> bool:
         """
         直线运动并等待完成。target 使用脚本约定的 mm/deg。
+
+        KEBA 的完成寄存器可能不能代表 TCP 已到目标，因此这里用正运动学
+        读取实际 TCP 做到位确认；首次未到位时重新上电并重发一次目标。
         """
-        ret = self.move_linear(target)
-        if ret != 0:
-            return False
-        start = time.time()
-        while time.time() - start < timeout:
-            if self.get_status() == 0:
+        for attempt in range(2):
+            ret = self.move_linear(target)
+            if ret != 0:
+                if attempt == 0 and self.power_on():
+                    continue
+                return False
+
+            if self._wait_until_target_reached(target, timeout):
                 return True
-            time.sleep(0.05)
+
+            if attempt == 0:
+                logger.warning("KEBA 运动后未确认到位，重新上电并重发目标")
+                if not self.power_on():
+                    break
+
         logger.warning("KebaRobot.move_and_wait 超时 (%.1fs)", timeout)
         return False
 

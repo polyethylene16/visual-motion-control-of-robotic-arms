@@ -46,7 +46,11 @@ from robovision.geometry.transforms import (
 from robovision.robot import build_robot
 from robovision.io.pose_file import PoseFileWriter
 from robovision.io.image_saver import ImageSaver
-from robovision.visualization.aruco_overlay import draw_aruco_result
+from robovision.visualization.aruco_overlay import (
+    DISPLAY_MAX_HEIGHT,
+    DISPLAY_MAX_WIDTH,
+    draw_aruco_result_for_display,
+)
 
 logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(name)s: %(message)s')
 logger = logging.getLogger(__name__)
@@ -63,6 +67,17 @@ DEFAULT_Z_SPAN_MM = 30.0
 DEFAULT_ROT_DEG = 5.0
 MAX_DIRECT_STEP_TRANS_MM = 200.0
 MAX_DIRECT_STEP_ROT_DEG = 20.0
+
+
+def tcp_pose_mm_to_overlay_m(tcp_pose_mm):
+    if tcp_pose_mm is None:
+        return None
+    return [
+        float(tcp_pose_mm[0]) / 1000.0,
+        float(tcp_pose_mm[1]) / 1000.0,
+        float(tcp_pose_mm[2]) / 1000.0,
+        *[float(v) for v in tcp_pose_mm[3:]],
+    ]
 
 
 def build_aruco_waypoints(center_pose, xy_span=DEFAULT_XY_SPAN_MM,
@@ -251,7 +266,7 @@ def parse_args():
     parser.add_argument('--camera', type=str, default=None,
                         help='相机名称（默认使用 cameras.yaml 中的 default_camera）')
     parser.add_argument('--robot-driver', type=str, default=None,
-                        choices=['jaka', 'modbus', 'crp'],
+                        choices=['jaka', 'modbus', 'crp', 'keba'],
                         help='机械臂驱动类型（覆盖 config/robot.yaml）')
     parser.add_argument('--output-dir', type=str, default='data/aruco',
                         help='输出目录')
@@ -514,17 +529,18 @@ def main():
 
             # 可视化
             if show_display and frame is not None:
-                vis = draw_aruco_result(
+                vis = draw_aruco_result_for_display(
                     frame, aruco_result, intrinsics,
-                    robot_pose=wp,
+                    robot_pose=tcp_pose_mm_to_overlay_m(wp),
                     robot_connected=True,
                     saved_counts=saved_counts,
                     saved_images=image_saver.count,
+                    max_width=DISPLAY_MAX_WIDTH,
+                    max_height=DISPLAY_MAX_HEIGHT,
                 )
-                small = cv2.resize(vis, (1280, 720), interpolation=cv2.INTER_LINEAR)
-                cv2.putText(small, f"[{i+1}/{total}] saved:{saved_total} skip:{skipped_detect+skipped_move+skipped_reproj}",
-                            (10, small.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (200, 200, 200), 1)
-                cv2.imshow(win, small)
+                cv2.putText(vis, f"[{i+1}/{total}] saved:{saved_total} skip:{skipped_detect+skipped_move+skipped_reproj}",
+                            (10, vis.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (200, 200, 200), 1)
+                cv2.imshow(win, vis)
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord('q'), 27):
                     _stop_requested = True
