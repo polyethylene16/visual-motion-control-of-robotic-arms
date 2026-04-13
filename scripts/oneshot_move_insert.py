@@ -181,8 +181,10 @@ def parse_args(argv=None):
                         help=f'最大允许旋转 deg（默认 {DEFAULT_MAX_ROT_DEG}）')
     parser.add_argument('--speed', type=int, default=DEFAULT_SPEED,
                         help=f'运动速度 %%（默认 {DEFAULT_SPEED}）')
-    parser.add_argument('--insert-cm', type=float, default=15.0,
+    parser.add_argument('--insert-cm', type=float, default=14.5,
                         help='按 i 时沿 2 号工具坐标系 z 轴前进距离（cm）')
+    parser.add_argument('--move-timeout', type=float, default=MOVE_TIMEOUT,
+                        help=f'普通运动等待超时秒数（默认 {MOVE_TIMEOUT}）')
     parser.add_argument('--force-retract-target', type=int, default=70,
                         help='按 o 执行 KEBA mode_3 力控拔枪的目标位移（默认 70）')
     parser.add_argument('--raw', action='store_true',
@@ -458,7 +460,7 @@ def main():
                     if not ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(法兰)"):
                         continue
                     moving = True
-                    ok = execute_move(robot, final_pose)
+                    ok = execute_move(robot, final_pose, timeout=args.move_timeout)
                     moving = False
                     if ok:
                         new_tcp = get_robot_tcp_pose_mm(robot, robot_cfg)
@@ -510,7 +512,7 @@ def main():
                     if not ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(回参考点)"):
                         continue
                     moving = True
-                    ok = execute_move(robot, back_pose)
+                    ok = execute_move(robot, back_pose, timeout=args.move_timeout)
                     moving = False
                     if ok:
                         new_tcp = get_robot_tcp_pose_mm(robot, robot_cfg)
@@ -551,7 +553,7 @@ def main():
                     if not ensure_tool_id(robot, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)"):
                         continue
                     moving = True
-                    ok = execute_move(robot, insert_pose)
+                    ok = execute_move(robot, insert_pose, timeout=args.move_timeout)
                     moving = False
 
                     try:

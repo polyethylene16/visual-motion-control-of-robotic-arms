@@ -71,6 +71,31 @@ class KebaMotionTest(unittest.TestCase):
         robot._client.write_register.assert_any_call(robot.REG_MODE_WRITE, 0)
         robot._client.write_register.assert_any_call(robot.REG_JOINTDATASENDSTATE_WRITE, 1)
 
+    def test_move_linear_waits_after_auto_power_on_before_reading_joint(self):
+        events = []
+
+        with mock.patch.object(KebaRobot, "_load_kinematics_library", return_value=None):
+            robot = KebaRobot(ip="192.168.1.133")
+        robot._connected = True
+        robot._client = mock.Mock()
+        robot._client.write_register.return_value = None
+        robot._client.write_registers.return_value = None
+        robot.get_power_status = mock.Mock(return_value=0)
+        robot.power_on = mock.Mock(side_effect=lambda: events.append("power_on") or True)
+        robot._read_joint_pose = mock.Mock(
+            side_effect=lambda: events.append("read_joint") or JointPose(Q1=1.0, Q2=2.0, Q3=3.0, Q4=4.0, Q5=5.0, Q6=6.0)
+        )
+        robot._inverse_kinematics = mock.Mock(
+            return_value=JointPose(Q1=11.0, Q2=12.0, Q3=13.0, Q4=14.0, Q5=15.0, Q6=16.0)
+        )
+        target = types.SimpleNamespace(x=1200.0, y=-500.0, z=250.0, rx=10.0, ry=20.0, rz=30.0)
+
+        with mock.patch("robovision.robot.keba.time.sleep", side_effect=lambda _: events.append("sleep")):
+            self.assertEqual(0, robot.move_linear(target))
+
+        self.assertLess(events.index("power_on"), events.index("sleep"))
+        self.assertLess(events.index("sleep"), events.index("read_joint"))
+
     def test_get_status_maps_motion_done_to_common_idle_busy_values(self):
         with mock.patch.object(KebaRobot, "_load_kinematics_library", return_value=None):
             robot = KebaRobot(ip="192.168.1.133")

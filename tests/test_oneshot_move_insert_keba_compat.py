@@ -36,6 +36,11 @@ class OneShotMoveInsertKebaCompatTest(unittest.TestCase):
         self.assertEqual(80, args.force_retract_target)
         self.assertEqual(12, args.insert_cm)
 
+    def test_parse_args_accepts_move_timeout_for_blocking_insert_moves(self):
+        args = script.parse_args(["--move-timeout", "8"])
+
+        self.assertEqual(8.0, args.move_timeout)
+
     def test_execute_keba_force_mode_calls_driver_force_api(self):
         class _Robot:
             def __init__(self):

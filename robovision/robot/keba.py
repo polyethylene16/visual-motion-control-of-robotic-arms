@@ -116,6 +116,7 @@ class KebaRobot(RobotBase):
     REG_POWERON_READ = 4
     ARRIVAL_TRANS_TOL_M = 0.002
     ARRIVAL_ROT_TOL_DEG = 1.0
+    POWER_ON_SETTLE_SEC = 0.3
 
     def __init__(
         self,
@@ -524,9 +525,12 @@ class KebaRobot(RobotBase):
             if not self.power_on():
                 logger.warning("KEBA 上电失败，无法执行运动")
                 return -1
+            time.sleep(self.POWER_ON_SETTLE_SEC)
 
+        logger.info("KEBA move_linear: 读取当前关节...")
         current_joint = self._read_joint_pose()
         if current_joint is None:
+            logger.warning("KEBA move_linear: 当前关节读取失败")
             return -1
 
         current_joint_for_ik = self._map_joint_for_fk(current_joint)
@@ -538,8 +542,18 @@ class KebaRobot(RobotBase):
             pitch=float(target.ry),
             yaw=float(target.rz),
         )
+        logger.info(
+            "KEBA move_linear: 逆解目标 TCP(m/deg)=X%.4f Y%.4f Z%.4f R%.2f P%.2f Y%.2f",
+            target_pose.x,
+            target_pose.y,
+            target_pose.z,
+            target_pose.roll,
+            target_pose.pitch,
+            target_pose.yaw,
+        )
         target_joint = self._inverse_kinematics(target_pose, current_joint_for_ik)
         if target_joint is None:
+            logger.warning("KEBA move_linear: 逆解失败")
             return -1
 
         controller_joint = self._unmap_joint_from_fk(target_joint)
@@ -547,6 +561,7 @@ class KebaRobot(RobotBase):
 
         with self._lock:
             try:
+                logger.info("KEBA move_linear: 写入目标关节并触发运动")
                 self._client.write_register(self.REG_MODE_WRITE, 0)
                 time.sleep(0.005)
                 self._client.write_registers(self.REG_JOINTDATA_WRITE, registers)
@@ -657,10 +672,16 @@ class KebaRobot(RobotBase):
 
     def _wait_until_target_reached(self, target, timeout: float) -> bool:
         deadline = time.time() + float(timeout)
+        last_log = 0.0
         while time.time() < deadline:
             if self._target_reached(target):
+                logger.info("KEBA move_and_wait: TCP 已确认到位")
                 return True
             self.get_status()
+            now = time.time()
+            if now - last_log >= 2.0:
+                logger.info("KEBA move_and_wait: 等待 TCP 到位...")
+                last_log = now
             time.sleep(0.05)
         return self._target_reached(target)
 
