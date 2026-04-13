@@ -47,11 +47,11 @@ cv2.setUseOptimized(True)
 # 采样策略定义（单位：毫米, 度）
 # ---------------------------------------------------------------------------
 
-DEFAULT_XY_SPAN_MM = 75.0
-DEFAULT_Z_DOWN_MM = 50.0
-DEFAULT_Z_UP_MM = 50.0
-DEFAULT_ROT_DEG = 6.0
-DEFAULT_ROT_Z_DEG = 6.0
+DEFAULT_XY_SPAN_MM = 80.0
+DEFAULT_Z_DOWN_MM = 55.0
+DEFAULT_Z_UP_MM = 55.0
+DEFAULT_ROT_DEG = 6.5
+DEFAULT_ROT_Z_DEG = 6.5
 DEFAULT_ROBOT_SPEED_PCT = 20
 MAX_DIRECT_STEP_TRANS_MM = 200.0
 MAX_DIRECT_STEP_ROT_DEG = 20.0
