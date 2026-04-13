@@ -30,6 +30,32 @@ class OneShotMoveInsertKebaCompatTest(unittest.TestCase):
             script.get_robot_tcp_pose_mm(robot, keba_cfg),
         )
 
+    def test_parse_args_accepts_force_retract_target_without_changing_insert_key(self):
+        args = script.parse_args(["--force-retract-target", "80", "--insert-cm", "12"])
+
+        self.assertEqual(80, args.force_retract_target)
+        self.assertEqual(12, args.insert_cm)
+
+    def test_execute_keba_force_mode_calls_driver_force_api(self):
+        class _Robot:
+            def __init__(self):
+                self.calls = []
+
+            def move_force(self, mode, displace_target=0):
+                self.calls.append((mode, displace_target))
+                return True
+
+        robot = _Robot()
+
+        self.assertTrue(script.execute_keba_force_mode(robot, 3, displace_target=70))
+        self.assertEqual([(3, 70)], robot.calls)
+
+    def test_execute_keba_force_mode_fails_when_driver_does_not_support_it(self):
+        class _Robot:
+            pass
+
+        self.assertFalse(script.execute_keba_force_mode(_Robot(), 1))
+
 
 class KebaMoveAndWaitArrivalTest(unittest.TestCase):
     def test_move_and_wait_repowers_and_retries_when_first_command_does_not_arrive(self):

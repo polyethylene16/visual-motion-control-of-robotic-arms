@@ -109,6 +109,7 @@ class KebaRobot(RobotBase):
     REG_START_WRITE = 3
     REG_MOTIONDONE_READ = 6
     REG_MODE_WRITE = 7
+    REG_MODE3TARGET_WRITE = 10000
     REG_JOINTDATA_READ = 12288
     REG_JOINTDATA_WRITE = 15200
     REG_JOINTDATASENDSTATE_WRITE = 15212
@@ -585,6 +586,42 @@ class KebaRobot(RobotBase):
 
         motion_done = int(result.registers[0])
         return 0 if motion_done == 1 else 1
+
+    def move_force(self, mode: int, displace_target: int = 0) -> bool:
+        """进入 KEBA 力控模式。
+
+        mode=1: 力控插枪。
+        mode=3: 带目标位移的力控拔枪，先写目标位移再切换 mode。
+        """
+        if not self._connected or self._client is None:
+            logger.warning("KEBA 未连接，无法执行力控模式")
+            return False
+
+        mode = int(mode)
+        if mode not in (1, 3):
+            logger.warning("KEBA 不支持的力控模式: %s", mode)
+            return False
+
+        with self._lock:
+            try:
+                if mode == 1:
+                    self._client.write_register(self.REG_MODE_WRITE, 1)
+                else:
+                    self._client.write_register(
+                        self.REG_MODE3TARGET_WRITE,
+                        int(displace_target),
+                    )
+                    time.sleep(0.005)
+                    self._client.write_register(self.REG_MODE_WRITE, 3)
+            except ModbusException as exc:
+                logger.warning("KEBA 力控模式%d设置异常: %s", mode, exc)
+                return False
+            except Exception as exc:
+                logger.warning("KEBA 力控模式%d设置失败: %s", mode, exc)
+                return False
+
+        logger.info("KEBA 力控模式%d已设置", mode)
+        return True
 
     @staticmethod
     def _angle_diff_deg(a: float, b: float) -> float:

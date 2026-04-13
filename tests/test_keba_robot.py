@@ -84,6 +84,41 @@ class KebaMotionTest(unittest.TestCase):
         result.registers = [0]
         self.assertEqual(1, robot.get_status())
 
+    def test_move_force_mode_1_writes_force_insert_mode(self):
+        with mock.patch.object(KebaRobot, "_load_kinematics_library", return_value=None):
+            robot = KebaRobot(ip="192.168.1.133")
+        robot._connected = True
+        robot._client = mock.Mock()
+
+        self.assertTrue(robot.move_force(1))
+
+        robot._client.write_register.assert_called_once_with(robot.REG_MODE_WRITE, 1)
+
+    def test_move_force_mode_3_writes_target_then_force_retract_mode(self):
+        with mock.patch.object(KebaRobot, "_load_kinematics_library", return_value=None):
+            robot = KebaRobot(ip="192.168.1.133")
+        robot._connected = True
+        robot._client = mock.Mock()
+
+        self.assertTrue(robot.move_force(3, displace_target=70))
+
+        self.assertEqual(
+            [
+                mock.call(robot.REG_MODE3TARGET_WRITE, 70),
+                mock.call(robot.REG_MODE_WRITE, 3),
+            ],
+            robot._client.write_register.call_args_list,
+        )
+
+    def test_move_force_rejects_unknown_mode(self):
+        with mock.patch.object(KebaRobot, "_load_kinematics_library", return_value=None):
+            robot = KebaRobot(ip="192.168.1.133")
+        robot._connected = True
+        robot._client = mock.Mock()
+
+        self.assertFalse(robot.move_force(2))
+        robot._client.write_register.assert_not_called()
+
 
 class KebaConfigTest(unittest.TestCase):
     def test_config_loader_and_robot_factory_support_keba(self):

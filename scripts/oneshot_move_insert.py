@@ -137,12 +137,28 @@ def execute_move(robot, step_pose_6dof, timeout=MOVE_TIMEOUT):
     return ok
 
 
+def execute_keba_force_mode(robot, mode, displace_target=0):
+    """执行 KEBA mode_1/mode_3 力控动作。"""
+    move_force = getattr(robot, 'move_force', None)
+    if not callable(move_force):
+        logger.warning("当前机械臂驱动不支持 KEBA 力控模式")
+        return False
+
+    logger.info("执行 KEBA 力控模式%d...", int(mode))
+    ok = move_force(int(mode), displace_target=int(displace_target))
+    if ok:
+        logger.info("KEBA 力控模式%d已下发", int(mode))
+    else:
+        logger.warning("KEBA 力控模式%d下发失败", int(mode))
+    return bool(ok)
+
+
 from robovision.robot.tool_coord import (
     ensure_tool_id, get_tcp_pose_in_tool, check_oneshot_safety,
 )
 
 
-def parse_args():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description='一次性到位 + 工具坐标系插入')
     parser.add_argument('--camera', type=str, default=None,
                         help='cameras.yaml 中的相机名称')
@@ -167,12 +183,14 @@ def parse_args():
                         help=f'运动速度 %%（默认 {DEFAULT_SPEED}）')
     parser.add_argument('--insert-cm', type=float, default=15.0,
                         help='按 i 时沿 2 号工具坐标系 z 轴前进距离（cm）')
+    parser.add_argument('--force-retract-target', type=int, default=70,
+                        help='按 o 执行 KEBA mode_3 力控拔枪的目标位移（默认 70）')
     parser.add_argument('--raw', action='store_true',
                         help='使用 RAW 检测模式（固定 IPPE_SQUARE，且不使用时序滤波）')
     parser.add_argument('--no-temporal-filter', action='store_true',
                         help='关闭 Kalman 角点滤波和位姿时序平滑（仅影响标准检测模式）')
     parser.add_argument('--debug', action='store_true')
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 
@@ -283,7 +301,7 @@ def main():
 
     det_thread = threading.Thread(target=_detection_loop, daemon=True)
     det_thread.start()
-    logger.info("就绪。r=设参考  m=视觉回基准位  b=回r点位  i=插入  q=退出  (检测线程已启动)")
+    logger.info("就绪。r=设参考  m=视觉回基准位  b=回r点位  i=普通插入  f=力控插枪  o=力控拔枪  q=退出  (检测线程已启动)")
 
     try:
         while True:
@@ -388,7 +406,7 @@ def main():
 
             robot_str = "Robot:ON" if robot_connected else ("Robot:OFF(dry)" if args.no_robot else "Robot:OFF")
             ref_str = "Ref:SET" if ref_set else "Ref:NONE"
-            status = f"ONESHOT+INSERT | {ref_str} | {robot_str} | r=Ref m=Move b=Back i=Insert q=Quit"
+            status = f"ONESHOT+INSERT | {ref_str} | {robot_str} | r=Ref m=Move b=Back i=Insert f=ForceIn o=ForceOut q=Quit"
             put_text(vis, status, h_disp - 15, (140, 140, 140))
 
             cv2.imshow(win, vis)
@@ -546,6 +564,40 @@ def main():
                                     *tcp_after_insert)
 
                     ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(法兰)")
+
+            elif key == ord('f'):
+                if moving:
+                    logger.warning("运动中，请等待完成")
+                    continue
+                if not robot_connected:
+                    logger.warning("机械臂未连接，无法执行 KEBA 力控插枪")
+                    continue
+                if args.no_robot:
+                    logger.info("[DRY RUN] 不执行 KEBA 力控插枪")
+                    continue
+
+                moving = True
+                execute_keba_force_mode(robot, 1)
+                moving = False
+
+            elif key == ord('o'):
+                if moving:
+                    logger.warning("运动中，请等待完成")
+                    continue
+                if not robot_connected:
+                    logger.warning("机械臂未连接，无法执行 KEBA 力控拔枪")
+                    continue
+                if args.no_robot:
+                    logger.info("[DRY RUN] 不执行 KEBA 力控拔枪")
+                    continue
+
+                moving = True
+                execute_keba_force_mode(
+                    robot,
+                    3,
+                    displace_target=args.force_retract_target,
+                )
+                moving = False
 
     finally:
         stop_event.set()
