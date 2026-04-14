@@ -80,12 +80,10 @@ except ImportError:
     def magnet_close():
         return None
 
-try:
-    from force_control import plug
-except ImportError:
-    def plug(*args, **kwargs):
-        logger.warning("force_control.plug 不可用，跳过力控插入")
-        return False
+
+from robovision.robot.tool_coord import (
+    ensure_tool_id, get_tcp_pose_in_tool, check_oneshot_safety,
+)
 
 logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(name)s: %(message)s')
 logger = logging.getLogger(__name__)
@@ -94,20 +92,29 @@ cv2.setNumThreads(1)
 cv2.setUseOptimized(True)
 
 DEFAULT_MAX_TRANS_MM = 400.0
-DEFAULT_MAX_ROT_DEG = 30.0
-DEFAULT_SPEED = 800
+DEFAULT_MAX_ROT_DEG = 40.0
+DEFAULT_SPEED = 4
 MOVE_TIMEOUT = 30.0
 INSERT_COORD_SYS = 2
 BASE_COORD_SYS = 0
 COORD_SWITCH_TIMEOUT = 1.0
 COORD_SWITCH_SETTLE_SEC = 0.2
+INSERT_TOOL_ID = 2
+BASE_TOOL_ID = 0
 
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
 _FONT_SCALE = 0.5
 _FONT_THICK = 1
 
-POS_1 = [-728.609, 91.052, 112.630, 151.346, 81.922, -24.409]
+POS_1 = [-728.609, 91.052, 112.630, 151.346, 81.922, -24.409] # 归枪点
 BACKGUN_DIST = 148
+
+def get_tcp_pose_in_tool_mm(robot, robot_cfg, tool_id, label=None):
+    try:
+        return tcp_pose_to_mm(get_tcp_pose_in_tool(robot, tool_id, label=label), robot_cfg)
+    except Exception as exc:
+        logger.debug("读取 tool %s TCP 失败: %s", label or tool_id, exc)
+        return None
 
 def aruco_to_matrix(data: dict) -> np.ndarray:
     """ArUco 检测结果 dict → 4x4 齐次矩阵。"""
@@ -270,12 +277,8 @@ def ensure_base_tool(robot, tool_id=BASE_COORD_SYS, label=None,
     logger.warning("工具坐标系切换超时，期望=%s 实际=%s", tool_id, last_tool_id)
     return False
 
-def execute_move(robot, step_pose_6dof, move_speed=10, timeout=MOVE_TIMEOUT):
+def execute_move(robot, step_pose_6dof, timeout=MOVE_TIMEOUT):
     """封装 CartesianPose 创建 + move_and_wait。"""
-    if supports_robot_method(robot, 'set_speed'):
-        ret = robot.set_speed(move_speed)
-        if ret != 0:
-            logger.warning("速度设置失败(ret=%s)，继续执行运动", ret)
 
     cart = CartesianPose(
         x=step_pose_6dof[0], y=step_pose_6dof[1], z=step_pose_6dof[2],
@@ -394,8 +397,10 @@ def parse_args(argv=None):
                         help=f'运动速度 %%（默认 {DEFAULT_SPEED}）')
     parser.add_argument('--raw', action='store_true',
                         help='使用 RAW 检测模式（IPPE_SQUARE，无 Kalman/SLERP 滤波）')
-    parser.add_argument('--insert-cm', type=float, default=15,
+    parser.add_argument('--insert-cm', type=float, default=2,
                         help='按 i 时沿 2 号工具坐标系 z 轴前进距离（cm）')
+    parser.add_argument('--move-timeout', type=float, default=MOVE_TIMEOUT,
+                        help=f'普通运动等待超时秒数（默认 {MOVE_TIMEOUT}）')
     parser.add_argument('--force-retract-target', type=int, default=70,
                         help='按 3 执行 KEBA mode_3 力控拔枪的目标位移（默认 70）')
     parser.add_argument('--debug', action='store_true')
@@ -771,7 +776,7 @@ def main():
                     logger.info("[DRY RUN] 不执行插枪运动")
                 else:
                     moving = True
-                    ok = execute_move(robot, final_pose, move_speed=DEFAULT_SPEED)
+                    ok = execute_move(robot, final_pose)
                     moving = False
                     if ok:
                         # 运动后读取新 TCP 并计算残差
@@ -842,7 +847,7 @@ def main():
                     logger.info("[DRY RUN] 不执行取枪运动")
                 else:
                     moving = True
-                    ok = execute_move(robot, final_pose_takegun, move_speed=DEFAULT_SPEED)
+                    ok = execute_move(robot, final_pose_takegun)
                     moving = False
                     if ok:
                         # 运动后读取新 TCP 并计算残差
@@ -896,7 +901,7 @@ def main():
                     if not ensure_base_tool(robot, BASE_COORD_SYS, label=f"{BASE_COORD_SYS}(回r点位坐标系)"):
                         continue
                     moving = True
-                    ok = execute_move(robot, back_pose, move_speed=DEFAULT_SPEED)
+                    ok = execute_move(robot, back_pose)
                     moving = False
                     if ok:
                         new_tcp = get_robot_tcp_pose_mm(robot, robot_cfg)
@@ -915,53 +920,97 @@ def main():
                     logger.warning("机械臂未连接，无法读取当前 TCP位姿，无法执行插入")
                     continue
 
-                if not ensure_base_tool(robot, BASE_COORD_SYS, label=f"{BASE_COORD_SYS}(插入坐标系)"):
-                    continue
+                # if not ensure_base_tool(robot, BASE_COORD_SYS, label=f"{BASE_COORD_SYS}(插入坐标系)"):
+                #     continue
 
-                current_tool_pose = get_robot_tcp_pose_mm(robot, robot_cfg)
+                # current_tool_pose = get_robot_tcp_pose_mm(robot, robot_cfg)
+                # if current_tool_pose is None:
+                #     logger.warning("无法读取当前 TCP位姿，无法执行插入")
+                #     continue
+
+                # # 当前位姿 * Z 轴平移矩阵
+                # current_matrix = pose_to_matrix(current_tool_pose)
+                # last_z_trans = np.eye(4)
+                # if putgun_flag:
+                #     last_z_trans[2, 3] = 145
+                #     z_soft_arg, soft_limit_x, soft_limit_y, soft_limit_z, soft_limit_mx, soft_limit_my, soft_limit_mz = 40, 50, 50, 50, 50, 50, 50
+                # if takegun_flag:
+                #     last_z_trans[2, 3] = ar_z
+                #     z_soft_arg, soft_limit_x, soft_limit_y, soft_limit_z, soft_limit_mx, soft_limit_my, soft_limit_mz = 20, 30, 30, 30, 30, 30, 30
+                # insert_matrix = current_matrix @ last_z_trans
+                # insert_pose = matrix_to_pose(insert_matrix)
+
+                # safe, reason = check_oneshot_safety(abs(insert_mm), 0.0, args.max_trans, args.max_rot)
+                # if not safe:
+                #     logger.warning(reason)
+                #     continue
+
+                # logger.info("插入动作: 基于当前实时 TCP，沿工具 z 轴前进 %.2f cm (%.2f mm)",
+                #             args.insert_cm, insert_mm)
+                # logger.info("  当前 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                #             *current_tool_pose)
+                # logger.info("  目标 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                #             *insert_pose)
+
+                # if args.no_robot:
+                #     logger.info("[DRY RUN] 不执行插入运动")
+                # else:
+                #     moving = True
+                #     ok = execute_move(robot, insert_pose, move_speed=DEFAULT_SPEED)
+                #     moving = False
+
+                #     tcp_after_insert = get_robot_tcp_pose_mm(robot, robot_cfg)
+
+                #     if tcp_after_insert is not None:
+                #         logger.info("  插入后 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                #                     *tcp_after_insert)
+
+                #     ensure_base_tool(robot, BASE_COORD_SYS, label=f"{BASE_COORD_SYS}(恢复基准坐标系)")
+
+                # keba
+                current_tool_pose = get_tcp_pose_in_tool_mm(
+                    robot, robot_cfg, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)")
                 if current_tool_pose is None:
-                    logger.warning("无法读取当前 TCP位姿，无法执行插入")
+                    logger.warning("无法读取当前 2 号工具坐标系 TCP")
                     continue
 
-                # 当前位姿 * Z 轴平移矩阵
-                current_matrix = pose_to_matrix(current_tool_pose)
-                last_z_trans = np.eye(4)
-                if putgun_flag:
-                    # last_z_trans[2, 3] = ar_z - 195
-                    last_z_trans[2, 3] = 150
-                    z_soft_arg, soft_limit_x, soft_limit_y, soft_limit_z, soft_limit_mx, soft_limit_my, soft_limit_mz = 40, 50, 50, 50, 50, 50, 50
-                if takegun_flag:
-                    last_z_trans[2, 3] = ar_z + 80
-                    z_soft_arg, soft_limit_x, soft_limit_y, soft_limit_z, soft_limit_mx, soft_limit_my, soft_limit_mz = 20, 30, 30, 30, 30, 30, 30
-                insert_matrix = current_matrix @ last_z_trans
-                insert_pose = matrix_to_pose(insert_matrix)
+                if putgun_flag == True:
+                    insert_mm = args.insert_cm * 10.0
+                elif takegun_flag == True:
+                    insert_mm = ar_z
 
+                insert_pose = offset_pose_along_tool_axis(current_tool_pose, float(insert_mm), axis='z')
                 safe, reason = check_oneshot_safety(abs(insert_mm), 0.0, args.max_trans, args.max_rot)
                 if not safe:
                     logger.warning(reason)
                     continue
 
-                logger.info("插入动作: 基于当前实时 TCP，沿工具 z 轴前进 %.2f cm (%.2f mm)",
+                logger.info("插入动作(坐标系2): 基于当前实时 TCP，沿工具 z 轴前进 %.2f cm (%.2f mm)",
                             args.insert_cm, insert_mm)
-                logger.info("  当前 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                logger.info("  坐标系2当前 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
                             *current_tool_pose)
-                logger.info("  目标 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                logger.info("  坐标系2目标 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
                             *insert_pose)
 
                 if args.no_robot:
                     logger.info("[DRY RUN] 不执行插入运动")
                 else:
+                    if not ensure_tool_id(robot, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)"):
+                        continue
                     moving = True
-                    ok = execute_move(robot, insert_pose, move_speed=DEFAULT_SPEED)
+                    ok = execute_move(robot, insert_pose, timeout=args.move_timeout)
                     moving = False
 
-                    tcp_after_insert = get_robot_tcp_pose_mm(robot, robot_cfg)
+                    try:
+                        tcp_after_insert = get_robot_tcp_pose_mm(robot, robot_cfg)
+                    except Exception:
+                        tcp_after_insert = None
 
                     if tcp_after_insert is not None:
-                        logger.info("  插入后 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                        logger.info("  插入后坐标系2 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
                                     *tcp_after_insert)
 
-                    ensure_base_tool(robot, BASE_COORD_SYS, label=f"{BASE_COORD_SYS}(恢复基准坐标系)")
+                    ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(法兰)")
 
             elif key == ord('o'):
                 if moving:
@@ -1009,7 +1058,7 @@ def main():
                     logger.info("[DRY RUN] 不执行反插入运动")
                 else:
                     moving = True
-                    ok = execute_move(robot, reverse_insert_pose, move_speed=DEFAULT_SPEED)
+                    ok = execute_move(robot, reverse_insert_pose)
                     moving = False
 
                     tcp_after_reverse_insert = get_robot_tcp_pose_mm(robot, robot_cfg)
@@ -1082,7 +1131,7 @@ def main():
                     logger.info("[DRY RUN] 不执行法兰抬起运动")
                 else:
                     moving = True
-                    ok = execute_move(robot, lifted_pose, move_speed=50)
+                    ok = execute_move(robot, lifted_pose)
                     moving = False
             
                 safe, reason = check_oneshot_safety(abs(insert_mm), 0.0, args.max_trans, args.max_rot)
@@ -1101,7 +1150,7 @@ def main():
                     logger.info("[DRY RUN] 不执行反插入运动")
                 else:
                     moving = True
-                    ok = execute_move(robot, lifted_pose, move_speed=DEFAULT_SPEED)
+                    ok = execute_move(robot, lifted_pose)
                     moving = False
 
                     tcp_after_lift = get_robot_tcp_pose_mm(robot, robot_cfg)
@@ -1111,12 +1160,12 @@ def main():
                                     *tcp_after_lift)
 
                     ensure_base_tool(robot, BASE_COORD_SYS, label=f"{BASE_COORD_SYS}(恢复基准坐标系)")
-            elif (key == ord('g') and f_first_pose != [0, 0, 0, 0, 0, 0]):
+            elif key == ord('g'):
                 if moving:
                     logger.warning("运动中，请等待完成")
                     continue
                 
-                # first_pose = [-498.357, 113.832, 232.739, -167.668, 72.777, 13.545]
+                first_pose = [143.972,-625.597,272.544,160.1670,-68.9129,-76.0664]
 
                 if args.no_robot:
                     logger.info("[DRY RUN] 不执行回 g 点位运动")
@@ -1124,20 +1173,20 @@ def main():
                     if not ensure_base_tool(robot, BASE_COORD_SYS, label=f"{BASE_COORD_SYS}(回g点位坐标系)"):
                         continue
                     moving = True
-                    ok = execute_move(robot, f_first_pose, move_speed=DEFAULT_SPEED)
+                    ok = execute_move(robot, first_pose)
                     moving = False
                     if ok:
                         new_tcp = get_robot_tcp_pose_mm(robot, robot_cfg)
                         if new_tcp is not None:
                             logger.info("  回f点位后实际 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
                                         *new_tcp)
-                        f_first_pose = [0, 0, 0, 0, 0, 0]
-                        with open('/home/nvidia/Downloads/0410_test/cover_pose.json', 'w', encoding='utf-8') as f:
-                            fcntl.flock(f, fcntl.LOCK_EX)
-                            json.dump([0, 0, 0, 0, 0, 0], f)
-                            f.flush()
-                            os.fsync(f.fileno())
-                            fcntl.flock(f, fcntl.LOCK_UN)
+                        # f_first_pose = [0, 0, 0, 0, 0, 0]
+                        # with open('/home/nvidia/Downloads/0410_test/cover_pose.json', 'w', encoding='utf-8') as f:
+                        #     fcntl.flock(f, fcntl.LOCK_EX)
+                        #     json.dump([0, 0, 0, 0, 0, 0], f)
+                        #     f.flush()
+                        #     os.fsync(f.fileno())
+                        #     fcntl.flock(f, fcntl.LOCK_UN)
             elif (key == ord('f') or take_gun_start == 1):
                 take_gun_start = 0
                 try:
@@ -1154,7 +1203,7 @@ def main():
                     logger.warning("运动中，请等待完成")
                     continue
                 
-                first_pose = [-498.357, 113.832, 232.739, -167.668, 72.777, 13.545]
+                first_pose = [779.163,-26.174,87.842,175.4801,-71.6582,8.1004]
 
                 if args.no_robot:
                     logger.info("[DRY RUN] 不执行回 f 点位运动")
@@ -1162,7 +1211,7 @@ def main():
                     if not ensure_base_tool(robot, BASE_COORD_SYS, label=f"{BASE_COORD_SYS}(回f点位坐标系)"):
                         continue
                     moving = True
-                    ok = execute_move(robot, first_pose, move_speed=DEFAULT_SPEED)
+                    ok = execute_move(robot, first_pose)
                     moving = False
                     if ok:
                         new_tcp = get_robot_tcp_pose_mm(robot, robot_cfg)
@@ -1192,7 +1241,7 @@ def main():
                     if not ensure_base_tool(robot, BASE_COORD_SYS, label=f"{BASE_COORD_SYS}(回g点位坐标系)"):
                         continue
                     moving = True
-                    ok = execute_move(robot, first_pose, move_speed=DEFAULT_SPEED)
+                    ok = execute_move(robot, first_pose)
                     moving = False
                     if ok:
                         new_tcp = get_robot_tcp_pose_mm(robot, robot_cfg)
@@ -1241,7 +1290,7 @@ def main():
                     logger.info("[DRY RUN] 不执行反插入运动")
                 else:
                     moving = True
-                    ok = execute_move(robot, reverse_insert_pose, move_speed=DEFAULT_SPEED)
+                    ok = execute_move(robot, reverse_insert_pose)
                     moving = False
 
                     tcp_after_reverse_insert = get_robot_tcp_pose_mm(robot, robot_cfg)
@@ -1310,13 +1359,6 @@ def main():
 
                 except Exception as e:
                     logger.error(f"❌ 启动 realtime_detect.py 失败：{str(e)}")
-            elif key == ord('z'):
-                sdk_robot = getattr(robot, '_robot', None)
-                if sdk_robot is None:
-                    logger.warning("当前驱动不暴露 JAKA SDK 对象，跳过 force_control.plug")
-                else:
-                    plug(sdk_robot, z_soft_arg, soft_limit_x, soft_limit_y, soft_limit_z,
-                         soft_limit_mx, soft_limit_my, soft_limit_mz)
 
     finally:
         stop_event.set()

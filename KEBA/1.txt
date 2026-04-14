@@ -1,0 +1,195 @@
+
+
+// 正运动学求解（多关节串联）
+Matrix4d RobotControl::forwardKinematics(const vector<double>& jointAngles) {
+    vector<DHParam> dhParams = {
+        {0.0, 1.570796326794896,0.1635,0},   // 关节1
+        {-0.6225, 0.0, 0.0, 0.0},      // 关节2
+        {-0.5580, 0.0, 0.0, 0.0}, // 关节3
+        {0.0, 1.570796326794896, 0.1645, 0.0},      // 关节4
+        {0.0, -1.570796326794896, 0.1195, 0.0},  // 关节5
+        {0.0, 0.0, 0.1175, 0.0}      // 关节6
+    };
+
+    Matrix4d T = Matrix4d::Identity();
+
+    for (size_t i = 0; i < dhParams.size(); ++i) {
+        dhParams[i].theta = jointAngles[i];  // 设置当前关节角度
+        T *= computeTransform(dhParams[i]);  // 矩阵连乘
+    }
+    return T;
+}
+
+//机械臂正运动解析
+Matrix4d RobotControl::computeTransform(const DHParam& param) {
+    Matrix4d T = Matrix4d::Identity();
+    double ct = cos(param.theta), st = sin(param.theta);
+    double ca = cos(param.alpha), sa = sin(param.alpha);
+
+    T(0, 0) = ct;
+    T(0, 1) = -st * ca;
+    T(0, 2) = st * sa;
+    T(0, 3) = param.a * ct;
+
+    T(1, 0) = st;
+    T(1, 1) = ct * ca;
+    T(1, 2) = -ct * sa;
+    T(1, 3) = param.a * st;
+
+    T(2, 1) = sa;
+    T(2, 2) = ca;
+    T(2, 3) = param.d;
+
+    return T;
+}
+
+double RobotControl::normalizeAngle(double angle) {
+    angle = fmod(angle + PI, Double_PI);
+    if (angle > PI) angle -= Double_PI;
+    else if (angle < -PI) angle += Double_PI;
+    return angle;
+}
+
+bool RobotControl::ikine_simplify(Eigen::Matrix4d T_goat, double itheta_last[6], double itheta_now[6])
+{
+    double itheta[8][6];
+    double delta[6] = {0};
+    double norm_val = 0;
+    double thetaNorms[8] = {0};
+    int minIndex = 0;
+    double minNorm = 0;
+
+    double a2 = -0.6225;
+    double a3 = -0.5580;
+    double d1 = 0.1635;
+    double d4 = 0.1645;
+    double d5 = 0.1195;
+    double d7 = 0.1175;
+
+    Eigen::Matrix4d inv_T67;
+    inv_T67<<1,0,0,0,
+             0,1,0,0,
+             0,0,1,-d7,
+             0,0,0,1;
+
+    Eigen::Matrix4d T06;
+    T06 = T_goat * inv_T67;
+
+    double nx = T06(0,0);
+    double ox = T06(0,1);
+    double ax = T06(0,2);
+    double px = T06(0,3);
+    
+    double ny = T06(1,0);
+    double oy = T06(1,1);
+    double ay = T06(1,2);
+    double py = T06(1,3);
+
+    double nz = T06(2,0);
+    double oz = T06(2,1);
+    double az = T06(2,2);
+    double pz = T06(2,3);
+
+    int solution_count = 0;
+    double D = px*px + py*py - d4*d4;
+    D = max(D,0.0);
+
+    double theta1[2] = {0};
+    double r = sqrt(D);
+
+    theta1[0] = atan2(py,px) - atan2(-d4,r);
+    theta1[1] = atan2(py,px) - atan2(-d4,-r);
+    
+    int s5_sign[] = {1, -1};
+    int sign_sqrt[] = {1, -1};
+
+    for(int i = 0; i < 2; i++){
+        double th1 = theta1[i];
+        double c1 = cos(th1);
+        double s1 = sin(th1);
+
+        for(int j = 0; j < 2; j++){
+            double S5 = s5_sign[j] * sqrt((-s1 * nx + c1 * ny) * (-s1 * nx + c1 * ny) + (-s1 * ox + c1 * oy) * (-s1 * ox + c1 * oy));
+            double th5 = atan2(S5,s1 * ax - c1 * ay);
+
+            if(abs(S5) < 0.000001) 
+                continue;
+
+            double th6 = atan2((-s1 * ox + c1 * oy)/S5,(s1 * nx - c1 * ny)/S5);
+            double S234 = -az / S5;
+            double C234 = -(c1 * ax + s1 * ay) / S5;
+            double th234 = atan2(S234,C234);
+
+            double B1 = c1 * px + s1 * py - d5 * S234;
+            double B2 = pz - d1 + d5 * C234;
+
+            double A = -2 * B2 * a2;
+            double B = 2 * B1 * a2;
+            double C = B1 * B1 + B2 * B2 + a2 * a2 - a3 * a3;
+
+            double disc = A * A + B * B - C * C;
+            if(disc < 0)
+                continue;
+            
+            double sqrt_disc = sqrt(disc);
+
+            for(int k = 0; k < 2; k++){
+                double th2 = atan2(B,A) - atan2(C,sign_sqrt[k] * sqrt_disc);
+                double s2 = sin(th2);
+                double c2 = cos(th2);
+
+                double th23 = atan2((B2 - a2 * s2) / a3,(B1 - a2 * c2) / a3);
+
+                double th3 = th23 - th2;
+                double th4 = th234 - th23;
+
+                if(solution_count < 8)
+                {
+                    solution_count = solution_count + 1;
+                    itheta[solution_count][0] = th1;
+                    itheta[solution_count][1] = th2;
+                    itheta[solution_count][2] = th3;
+                    itheta[solution_count][3] = th4;
+                    itheta[solution_count][4] = th5;
+                    itheta[solution_count][5] = th6;
+                }
+            }
+        }
+
+        for(int i = 0; i < 8; i++){
+            for(int j = 0; j < 6; j++){
+                itheta[i][j] = fmod(itheta[i][j],Double_PI);
+                if(itheta[i][j] > PI){
+                    itheta[i][j] -= Double_PI;
+                }
+                else if(itheta[i][j] < -PI){
+                    itheta[i][j] += Double_PI;
+                }
+            }
+        }
+    }
+
+ 
+    for(int i = 0; i < 8; i++){
+        for(int j = 0; j < 6; j++){
+            double diff = itheta[i][j] -  itheta_last[j];
+            delta[j] = fmod(diff + PI, Double_PI) - PI;
+            norm_val = norm_val + delta[j] * delta[j];
+        }
+        thetaNorms[i] = sqrt(norm_val);
+        norm_val = 0;
+    }
+
+    minNorm = thetaNorms[0];
+    for(int i = 1; i < 8; i++){
+        if(thetaNorms[i] < minNorm){
+            minNorm = thetaNorms[i];
+            minIndex = i;
+        }
+    }
+
+    for(int j  =0; j < 6; j++){
+        itheta_now[j] = itheta[minIndex][j];
+    }
+}
+

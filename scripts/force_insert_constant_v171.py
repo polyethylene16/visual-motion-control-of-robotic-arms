@@ -43,7 +43,7 @@ DAMPING = 100               # 阻尼系数
 REBOUND = 0                 # 回弹力
 
 # 停止条件
-FORCE_THRESHOLD_N = 50.0    # Z 方向力超过此值则判定插到底
+FORCE_THRESHOLD_N = 40.0    # Z 方向力超过此值则判定插到底
 TIMEOUT_S = 15.0            # 最大等待时间 (s)
 POLL_INTERVAL_S = 0.1       # 力检测轮询间隔 (s)
 

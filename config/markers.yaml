@@ -10,9 +10,9 @@ aruco:
   # 每个 Marker 的物理尺寸（毫米）
   # 来源: aruco_pose_from_hkws_cam_multi_aruco.py MARKER_LENGTHS
   marker_sizes:
-    0: 100.0   # ID0: 10cm
+    0: 10.0   # ID0: 10cm
     1: 10.0    # ID1: 1.5cm
-    2: 40.0    # ID2: 4cm
+    2: 15.0    # ID2: 4cm
 
   # 输出文件映射
   pose_files:
