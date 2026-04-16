@@ -171,6 +171,17 @@ def sleep_with_abort(duration_s, abort_event, interval_s=0.1, sleep_fn=time.slee
         sleep_fn(min(float(interval_s), remaining))
 
 
+def pick_stable_alignment_context(contexts, max_spread_mm):
+    if not contexts:
+        return None, None
+
+    ordered = sorted(contexts, key=lambda item: float(item["aruco_norm"]))
+    spread = float(ordered[-1]["aruco_norm"] - ordered[0]["aruco_norm"])
+    if spread > float(max_spread_mm):
+        return None, spread
+    return ordered[len(ordered) // 2], spread
+
+
 def start_abort_key_listener(abort_event, stop_event):
     def _listen():
         if not sys.stdin.isatty():
@@ -342,6 +353,14 @@ def parse_args(argv=None):
                         help='自动视觉对准最大次数（默认 5）')
     parser.add_argument('--align-success-mm', type=float, default=1.0,
                         help='自动视觉对准成功阈值 mm（默认 1.0）')
+    parser.add_argument('--align-settle-s', type=float, default=0.4,
+                        help='每次视觉对准取样前等待画面稳定的秒数（默认 0.4）')
+    parser.add_argument('--align-stable-samples', type=int, default=5,
+                        help='自动视觉对准稳定窗口有效帧数（默认 5）')
+    parser.add_argument('--align-stable-timeout-s', type=float, default=5.0,
+                        help='等待稳定视觉窗口的超时秒数（默认 5.0）')
+    parser.add_argument('--align-stable-spread-mm', type=float, default=0.5,
+                        help='稳定窗口内 ArUco 平移误差最大波动 mm（默认 0.5）')
     parser.add_argument('--force-insert-wait-s', type=float, default=6.0,
                         help='力控插入后等待再拔出的秒数（默认 6.0）')
     parser.add_argument('--raw', action='store_true',
@@ -525,14 +544,37 @@ def main():
             "aruco_xyz": aruco_xyz,
         }
 
-    def _wait_alignment_context(marker_type, timeout_s=5.0):
+    def _wait_alignment_context(marker_type, timeout_s=None):
+        sample_count = max(1, int(args.align_stable_samples))
+        timeout_s = args.align_stable_timeout_s if timeout_s is None else timeout_s
+        if args.align_settle_s > 0:
+            sleep_with_abort(args.align_settle_s, abort_event, interval_s=0.05)
+
         deadline = time.time() + float(timeout_s)
+        samples = []
+        last_spread = None
         while time.time() < deadline:
             check_abort(abort_event, f"等待{marker_type}视觉检测")
             ctx = _read_alignment_context(marker_type)
             if ctx is not None:
-                return ctx
+                samples.append(ctx)
+                if len(samples) > sample_count:
+                    samples.pop(0)
+                if len(samples) >= sample_count:
+                    chosen, spread = pick_stable_alignment_context(
+                        samples, args.align_stable_spread_mm)
+                    last_spread = spread
+                    if chosen is not None:
+                        chosen = dict(chosen)
+                        chosen["stable_samples"] = len(samples)
+                        chosen["stable_spread_mm"] = spread
+                        return chosen
             sleep_with_abort(0.05, abort_event, interval_s=0.05)
+        if last_spread is not None:
+            logger.warning(
+                "等待%s视觉稳定超时: 最近%d帧 ArUco误差波动=%.2f mm > %.2f mm",
+                marker_type, len(samples), last_spread, args.align_stable_spread_mm,
+            )
         return None
 
     def _auto_align(marker_type):
@@ -546,9 +588,10 @@ def main():
             if ctx is None:
                 raise RuntimeError(f"自动{marker_type}对准失败：未检测到 marker 或无法读取 TCP")
             logger.info(
-                "自动%s对准 #%d/%d: ArUco误差=%.2f mm %.2f deg, 运动误差=%.2f mm %.2f deg",
+                "自动%s对准 #%d/%d: ArUco误差=%.2f mm %.2f deg, 运动误差=%.2f mm %.2f deg, 稳定窗口=%d帧 %.2f mm",
                 marker_type, attempt, args.align_max_attempts,
                 ctx["aruco_norm"], ctx["aruco_rot"], ctx["trans_err"], ctx["rot_err"],
+                ctx.get("stable_samples", 1), ctx.get("stable_spread_mm", 0.0),
             )
             if ctx["aruco_norm"] <= args.align_success_mm:
                 logger.info("自动%s对准已达阈值 %.2f mm", marker_type, args.align_success_mm)
@@ -565,7 +608,6 @@ def main():
                 raise RuntimeError("切换到法兰工具坐标系失败")
             if not execute_move(robot, ctx["target_pose"], timeout=args.move_timeout):
                 raise RuntimeError(f"自动{marker_type}对准运动失败")
-            sleep_with_abort(0.3, abort_event, interval_s=0.05)
 
         ctx = _wait_alignment_context(marker_type)
         if ctx is not None and ctx["aruco_norm"] <= args.align_success_mm:

@@ -18,6 +18,12 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
             "0.8",
             "--align-max-attempts",
             "4",
+            "--align-settle-s",
+            "0.4",
+            "--align-stable-samples",
+            "5",
+            "--align-stable-spread-mm",
+            "0.5",
             "--force-insert-wait-s",
             "5.5",
             "--no-robot",
@@ -27,7 +33,36 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
         self.assertEqual("config/auto_charge.yaml", args.auto_config)
         self.assertEqual(0.8, args.align_success_mm)
         self.assertEqual(4, args.align_max_attempts)
+        self.assertEqual(0.4, args.align_settle_s)
+        self.assertEqual(5, args.align_stable_samples)
+        self.assertEqual(0.5, args.align_stable_spread_mm)
         self.assertEqual(5.5, args.force_insert_wait_s)
+
+    def test_pick_stable_alignment_context_uses_middle_error_when_spread_is_small(self):
+        contexts = [
+            {"aruco_norm": 1.4, "target_pose": [1]},
+            {"aruco_norm": 1.1, "target_pose": [2]},
+            {"aruco_norm": 1.3, "target_pose": [3]},
+        ]
+
+        chosen, spread = script.pick_stable_alignment_context(
+            contexts, max_spread_mm=0.5)
+
+        self.assertEqual([3], chosen["target_pose"])
+        self.assertAlmostEqual(0.3, spread)
+
+    def test_pick_stable_alignment_context_rejects_large_error_spread(self):
+        contexts = [
+            {"aruco_norm": 1.0, "target_pose": [1]},
+            {"aruco_norm": 2.1, "target_pose": [2]},
+            {"aruco_norm": 1.2, "target_pose": [3]},
+        ]
+
+        chosen, spread = script.pick_stable_alignment_context(
+            contexts, max_spread_mm=0.5)
+
+        self.assertIsNone(chosen)
+        self.assertAlmostEqual(1.1, spread)
 
     def test_load_auto_flow_config_reads_pose_files_and_preserves_key_1_distance(self):
         with tempfile.TemporaryDirectory() as tmp:
