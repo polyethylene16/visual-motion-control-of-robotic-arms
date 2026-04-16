@@ -1,0 +1,741 @@
+#!/usr/bin/env python3
+"""
+自动取枪 + 粗定位 + 精定位 + 力控插拔 + 归枪。
+
+用法：
+    python scripts/oneshot_move_jaka_insert_auto.py --camera hikvision_normal
+    python scripts/oneshot_move_jaka_insert_auto.py --camera hikvision_normal --no-robot
+"""
+
+import argparse
+from dataclasses import dataclass
+import logging
+import os
+import select
+import sys
+import termios
+import threading
+import time
+import tty
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+import cv2
+import numpy as np
+import yaml
+
+from robovision.cameras import build_camera
+from robovision.config.loader import get_config
+from robovision.detection.aruco import (
+    ArucoDetector, build_raw_aruco_detector, detect_raw_frame,
+)
+from robovision.geometry.transforms import (
+    rotmat_to_euler, rotation_angle_deg,
+    pose_to_matrix, matrix_to_pose, compute_new_tool_pose,
+    offset_pose_along_tool_axis,
+)
+from robovision.robot import build_robot
+from robovision.calibration.hand_eye import load_hand_eye_result
+from robovision.io.pose_file import load_pose_file
+from third_party.robot_driver.robot_driver_interface import CartesianPose
+
+try:
+    from magnet_interface import magnet_control, magnet_close
+except ImportError:
+    def magnet_control(enabled):
+        logger.warning("magnet_interface 不可用，跳过磁吸%s", "吸合" if enabled else "断开")
+        return False
+
+    def magnet_close():
+        return None
+
+logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(name)s: %(message)s')
+logger = logging.getLogger(__name__)
+
+cv2.setNumThreads(1)
+cv2.setUseOptimized(True)
+
+DEFAULT_MAX_TRANS_MM = 370.0
+DEFAULT_MAX_ROT_DEG = 35.0
+DEFAULT_SPEED = 4
+MOVE_TIMEOUT = 30.0
+INSERT_TOOL_ID = 2
+BASE_TOOL_ID = 0
+
+_FONT = cv2.FONT_HERSHEY_SIMPLEX
+_FONT_SCALE = 0.5
+_FONT_THICK = 1
+PROMPT_TEXT_COLOR = (255, 255, 255)
+
+MARKER_DISPLAY_NAMES = {
+    "插枪": "Insert",
+    "取枪": "Take",
+}
+
+
+@dataclass
+class AutoFlowConfig:
+    gun_pickup_pose: list
+    stereo_coarse_pose: list
+    gun_pickup_insert_mm: float
+    gun_pickup_retract_mm: float
+    charge_insert_mm: float
+    move_timeout_s: float
+    return_pre_joint: list
+    return_final_joint: list
+
+
+class AutoAbortError(RuntimeError):
+    """Raised when the operator requests software abort."""
+
+
+def _resolve_config_path(config_path, path_value):
+    if not path_value:
+        return None
+    if os.path.isabs(path_value):
+        return path_value
+    root_candidate = os.path.join(_ROOT, path_value)
+    if os.path.exists(root_candidate):
+        return root_candidate
+    return os.path.join(os.path.dirname(os.path.abspath(config_path)), path_value)
+
+
+def _load_pose_from_config_file(config_path, pose_path, label):
+    resolved = _resolve_config_path(config_path, pose_path)
+    if not resolved:
+        raise ValueError(f"自动流程配置缺少 {label} 位姿文件路径")
+    pose = load_pose_file(resolved)[-1].tolist()
+    if len(pose) != 6:
+        raise ValueError(f"{label} 位姿必须是 6 个数值: {resolved}")
+    return [float(v) for v in pose]
+
+
+def _load_joint_list(values, label):
+    if values is None:
+        raise ValueError(f"自动流程配置缺少 {label}")
+    if len(values) != 6:
+        raise ValueError(f"{label} 必须是 6 个关节角")
+    return [float(v) for v in values]
+
+
+def load_auto_flow_config(config_path, fallback_take_retract_mm):
+    with open(config_path, 'r', encoding='utf-8') as f:
+        cfg = yaml.safe_load(f) or {}
+
+    positions = cfg.get('positions', {})
+    stereo_camera = cfg.get('stereo_camera', {})
+    distances = cfg.get('distances', {})
+    motion = cfg.get('motion', {})
+    return_gun = cfg.get('return_gun', {})
+
+    return AutoFlowConfig(
+        gun_pickup_pose=_load_pose_from_config_file(
+            config_path, positions.get('gun_pre'), "取枪预位"),
+        stereo_coarse_pose=_load_pose_from_config_file(
+            config_path, stereo_camera.get('file_path'), "双目粗定位"),
+        gun_pickup_insert_mm=float(distances.get('gun_pickup_insert_mm', fallback_take_retract_mm)),
+        gun_pickup_retract_mm=float(distances.get('gun_pickup_retract_mm', fallback_take_retract_mm)),
+        charge_insert_mm=float(distances.get('charge_insert_mm', 0.0)),
+        move_timeout_s=float(motion.get('move_timeout_s', MOVE_TIMEOUT)),
+        return_pre_joint=_load_joint_list(return_gun.get('pre_joint'), "return_gun.pre_joint"),
+        return_final_joint=_load_joint_list(return_gun.get('final_joint'), "return_gun.final_joint"),
+    )
+
+
+def format_stage_log(index, total, name, status):
+    return f"[AUTO][{int(index):02d}/{int(total):02d}] {status} {name}"
+
+
+def handle_abort_key(ch, abort_event):
+    if ch in ("q", "Q", "\x1b"):
+        abort_event.set()
+        return True
+    return False
+
+
+def check_abort(abort_event, context=""):
+    if abort_event.is_set():
+        suffix = f": {context}" if context else ""
+        raise AutoAbortError(f"用户请求软件中止{suffix}")
+
+
+def sleep_with_abort(duration_s, abort_event, interval_s=0.1, sleep_fn=time.sleep):
+    deadline = time.time() + max(0.0, float(duration_s))
+    while True:
+        check_abort(abort_event)
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            return True
+        sleep_fn(min(float(interval_s), remaining))
+
+
+def start_abort_key_listener(abort_event, stop_event):
+    def _listen():
+        if not sys.stdin.isatty():
+            logger.info("[AUTO][ABORT] stdin 不是 TTY，键盘软件中止监听未启用")
+            return
+
+        fd = sys.stdin.fileno()
+        old_settings = termios.tcgetattr(fd)
+        try:
+            tty.setcbreak(fd)
+            logger.info("[AUTO][ABORT] 按 q 或 Esc 可请求软件中止（不等同硬件急停）")
+            while not stop_event.is_set() and not abort_event.is_set():
+                readable, _, _ = select.select([sys.stdin], [], [], 0.1)
+                if not readable:
+                    continue
+                ch = sys.stdin.read(1)
+                if handle_abort_key(ch, abort_event):
+                    logger.warning("[AUTO][ABORT] 收到键盘中止请求")
+                    return
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+
+    thread = threading.Thread(target=_listen, daemon=True)
+    thread.start()
+    return thread
+
+
+def aruco_to_matrix(data: dict) -> np.ndarray:
+    T = np.eye(4)
+    T[:3, :3] = data['R_m2c']
+    T[:3, 3] = data['tvec_m2c'].flatten()
+    return T
+
+
+def compute_pose_error(T_g2b_cur, T_g2b_target):
+    T_delta = np.linalg.inv(T_g2b_cur) @ T_g2b_target
+    trans_err = float(np.linalg.norm(T_delta[:3, 3]))
+    rot_err = rotation_angle_deg(np.eye(3), T_delta[:3, :3])
+    return trans_err, rot_err
+
+
+def compute_pose_error_in_frame(T_g2b_cur, T_g2b_ref):
+    R_ref = T_g2b_ref[:3, :3]
+    t_diff_base = T_g2b_cur[:3, 3] - T_g2b_ref[:3, 3]
+    trans_xyz = R_ref.T @ t_diff_base
+    trans_norm = float(np.linalg.norm(trans_xyz))
+    R_delta = R_ref.T @ T_g2b_cur[:3, :3]
+    rot_err = rotation_angle_deg(np.eye(3), R_delta)
+    return trans_xyz, trans_norm, rot_err
+
+
+def put_text(img, text, y, color=(200, 200, 200)):
+    cv2.putText(img, text, (20, y), _FONT, _FONT_SCALE, (0, 0, 0), _FONT_THICK + 2)
+    cv2.putText(img, text, (20, y), _FONT, _FONT_SCALE, color, _FONT_THICK)
+
+
+def marker_display_name(marker_type):
+    return MARKER_DISPLAY_NAMES.get(marker_type, "Unknown")
+
+
+def tcp_pose_to_mm(tcp_pose, robot_cfg):
+    """把驱动返回的 TCP 位姿转换为本脚本内部统一使用的 mm/deg。"""
+    if tcp_pose is None:
+        return None
+    pose = [float(v) for v in tcp_pose]
+    unit = getattr(robot_cfg, 'tcp_position_unit', 'mm')
+    if unit == 'm':
+        pose[:3] = [v * 1000.0 for v in pose[:3]]
+    elif unit != 'mm':
+        raise ValueError(f"不支持的 TCP 位置单位: {unit}")
+    return pose
+
+
+def get_robot_tcp_pose_mm(robot, robot_cfg):
+    try:
+        return tcp_pose_to_mm(robot.get_tcp_pose(), robot_cfg)
+    except Exception as exc:
+        logger.debug("读取 TCP 失败: %s", exc)
+        return None
+
+
+def get_tcp_pose_in_tool_mm(robot, robot_cfg, tool_id, label=None):
+    try:
+        return tcp_pose_to_mm(get_tcp_pose_in_tool(robot, tool_id, label=label), robot_cfg)
+    except Exception as exc:
+        logger.debug("读取 tool %s TCP 失败: %s", label or tool_id, exc)
+        return None
+
+
+def execute_move(robot, step_pose_6dof, timeout=MOVE_TIMEOUT):
+    cart = CartesianPose(
+        x=step_pose_6dof[0], y=step_pose_6dof[1], z=step_pose_6dof[2],
+        rx=step_pose_6dof[3], ry=step_pose_6dof[4], rz=step_pose_6dof[5],
+    )
+    logger.info("执行运动...")
+    ok = robot.move_and_wait(cart, timeout=timeout)
+    if ok:
+        logger.info("运动完成")
+    else:
+        logger.warning("运动超时或失败")
+    return ok
+
+
+def execute_keba_force_mode(robot, mode, displace_target=0):
+    """执行 KEBA mode_1/mode_3 力控动作。"""
+    move_force = getattr(robot, 'move_force', None)
+    if not callable(move_force):
+        logger.warning("当前机械臂驱动不支持 KEBA 力控模式")
+        return False
+
+    logger.info("执行 KEBA 力控模式%d...", int(mode))
+    ok = move_force(int(mode), displace_target=int(displace_target))
+    if ok:
+        logger.info("KEBA 力控模式%d已下发", int(mode))
+    else:
+        logger.warning("KEBA 力控模式%d下发失败", int(mode))
+    return bool(ok)
+
+
+from robovision.robot.tool_coord import (
+    ensure_tool_id, get_tcp_pose_in_tool, check_oneshot_safety,
+)
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description='一次性到位 + 工具坐标系插入')
+    parser.add_argument('--camera', type=str, default=None,
+                        help='cameras.yaml 中的相机名称')
+    parser.add_argument('--hand-eye', type=str, default='data/handeye/hand_eye_result.txt',
+                        help='手眼标定结果文件（4x4 矩阵）')
+    parser.add_argument('--aruco-ref', type=str, default='data/aruco/aruco_pose_ref.txt',
+                        help='参考插枪 ArUco 位姿文件')
+    parser.add_argument('--aruco-ref-takegun', type=str, default='data/aruco/aruco_pose_ref_takegun.txt',
+                        help='参考取枪 ArUco 位姿文件')
+    parser.add_argument('--target-marker', type=int, default=2,
+                        help='ArUco Marker ID（插枪，默认 2）')
+    parser.add_argument('--takegun-marker', type=int, default=0,
+                        help='取枪 ArUco Marker ID（默认 0）')
+    parser.add_argument('--robot-ip', type=str, default=None,
+                        help='机械臂 IP（覆盖 config/robot.yaml）')
+    parser.add_argument('--robot-driver', type=str, default=None,
+                        choices=['jaka', 'modbus', 'crp', 'keba'],
+                        help='机械臂驱动类型')
+    parser.add_argument('--no-robot', action='store_true',
+                        help='不连接机械臂，仅打印计算结果')
+    parser.add_argument('--max-trans', type=float, default=DEFAULT_MAX_TRANS_MM,
+                        help=f'最大允许平移 mm（默认 {DEFAULT_MAX_TRANS_MM}）')
+    parser.add_argument('--max-rot', type=float, default=DEFAULT_MAX_ROT_DEG,
+                        help=f'最大允许旋转 deg（默认 {DEFAULT_MAX_ROT_DEG}）')
+    parser.add_argument('--speed', type=int, default=DEFAULT_SPEED,
+                        help=f'运动速度 %%（默认 {DEFAULT_SPEED}）')
+    parser.add_argument('--insert-cm-insert', type=float, default=10,
+                        help='兼容保留参数；自动流程插枪普通插入距离优先读取配置')
+    parser.add_argument('--insert-cm-take', type=float, default=35.1,
+                        help='自动流程取枪插入/退出距离的兜底值，单位 cm')
+    parser.add_argument('--return-gun-up', type=float, default=0.3,
+                        help=argparse.SUPPRESS)
+    parser.add_argument('--return-gun-left', type=float, default=0.2,
+                        help=argparse.SUPPRESS)
+    parser.add_argument('--move-timeout', type=float, default=MOVE_TIMEOUT,
+                        help=f'普通运动等待超时秒数（默认 {MOVE_TIMEOUT}）')
+    parser.add_argument('--force-retract-target', type=int, default=70,
+                        help='KEBA mode_3 力控拔枪目标位移（默认 70）')
+    parser.add_argument('--auto', action='store_true', default=True,
+                        help=argparse.SUPPRESS)
+    parser.add_argument('--auto-config', type=str, default='config/auto_charge.yaml',
+                        help='自动流程配置文件')
+    parser.add_argument('--align-max-attempts', type=int, default=5,
+                        help='自动视觉对准最大次数（默认 5）')
+    parser.add_argument('--align-success-mm', type=float, default=1.0,
+                        help='自动视觉对准成功阈值 mm（默认 1.0）')
+    parser.add_argument('--force-insert-wait-s', type=float, default=6.0,
+                        help='力控插入后等待再拔出的秒数（默认 6.0）')
+    parser.add_argument('--raw', action='store_true',
+                        help='使用 RAW 检测模式（固定 IPPE_SQUARE，且不使用时序滤波）')
+    parser.add_argument('--no-temporal-filter', action='store_true',
+                        help='关闭 Kalman 角点滤波和位姿时序平滑（仅影响标准检测模式）')
+    parser.add_argument('--debug', action='store_true')
+    return parser.parse_args(argv)
+
+
+def main():
+    args = parse_args()
+    if args.debug:
+        logging.getLogger().setLevel(logging.DEBUG)
+
+    insert_mm_take = args.insert_cm_take * 10.0
+
+    # 磁吸状态
+    magnet_state = False
+
+    cfg = get_config()
+    marker_cfg = cfg.get_marker()
+    detection_cfg = cfg.get_detection()
+    robot_cfg = cfg.get_robot(driver=args.robot_driver)
+
+    T_c2g = load_hand_eye_result(args.hand_eye)
+    logger.info("手眼标定加载成功: t=[%.2f, %.2f, %.2f]",
+                T_c2g[0, 3], T_c2g[1, 3], T_c2g[2, 3])
+
+    # 插枪参考位姿加载
+    T_aruco2cam_ref_insert = None
+    if os.path.isfile(args.aruco_ref):
+        ref_pose = load_pose_file(args.aruco_ref)[-1]
+        T_aruco2cam_ref_insert = pose_to_matrix(ref_pose)
+        logger.info("插枪参考位姿已加载: %s  t=[%.2f, %.2f, %.2f] mm",
+                    args.aruco_ref, *ref_pose[:3])
+    else:
+        logger.info("插枪参考位姿文件不存在，请先用 v3 手动标定并保存")
+
+    # 取枪参考位姿加载
+    T_aruco2cam_ref_takegun = None
+    if os.path.isfile(args.aruco_ref_takegun):
+        ref_pose_take = load_pose_file(args.aruco_ref_takegun)[-1]
+        T_aruco2cam_ref_takegun = pose_to_matrix(ref_pose_take)
+        logger.info("取枪参考位姿已加载: %s  t=[%.2f, %.2f, %.2f] mm",
+                    args.aruco_ref_takegun, *ref_pose_take[:3])
+    else:
+        logger.info("取枪参考位姿文件不存在，请先用 v3 手动标定并保存")
+
+    # 插枪TCP参考路径
+    tcp_ref_path_insert = args.aruco_ref.replace('aruco_pose_ref', 'tcp_ref')
+    T_g2b_ref_insert = None
+    if os.path.isfile(tcp_ref_path_insert):
+        tcp_ref_pose = load_pose_file(tcp_ref_path_insert)[-1]
+        T_g2b_ref_insert = pose_to_matrix(tcp_ref_pose)
+        logger.info("插枪参考 TCP(坐标系0) 已加载: t=[%.2f, %.2f, %.2f] mm", *tcp_ref_pose[:3])
+
+    # 取枪TCP参考路径
+    tcp_ref_path_takegun = args.aruco_ref_takegun.replace('aruco_pose_ref_takegun', 'tcp_ref_takegun')
+    T_g2b_ref_takegun = None
+    if os.path.isfile(tcp_ref_path_takegun):
+        tcp_ref_pose_take = load_pose_file(tcp_ref_path_takegun)[-1]
+        T_g2b_ref_takegun = pose_to_matrix(tcp_ref_pose_take)
+        logger.info("取枪参考 TCP(坐标系0) 已加载: t=[%.2f, %.2f, %.2f] mm", *tcp_ref_pose_take[:3])
+
+    robot = None
+    robot_connected = False
+    if not args.no_robot:
+        if args.robot_ip:
+            robot_cfg.ip = args.robot_ip
+        robot = build_robot(robot_cfg)
+        robot_connected = robot.connect()
+        if robot_connected:
+            if hasattr(robot, 'set_speed'):
+                ret = robot.set_speed(args.speed)
+                logger.info("速度设置 → %d%%: %s", args.speed,
+                            "OK" if ret == 0 else f"失败({ret})")
+            else:
+                logger.info("当前机械臂驱动不支持速度设置（KEBA 等）")
+            ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(法兰)")
+        else:
+            logger.warning("机械臂连接失败")
+    else:
+        logger.info("--no-robot 模式：不连接机械臂，仅计算")
+
+    camera = build_camera(args.camera, cfg)
+    camera.open()
+    intrinsics = camera.get_intrinsics()
+    K = intrinsics.camera_matrix
+    dist = intrinsics.dist_coeffs
+
+    use_raw = args.raw
+    use_temporal_filter = not args.no_temporal_filter
+    if use_raw:
+        raw_detector = build_raw_aruco_detector(marker_cfg.dictionary)
+        valid_ids = set(marker_cfg.valid_ids)
+        marker_sizes = marker_cfg.marker_sizes
+        detector = None
+        logger.info("检测模式: RAW (IPPE_SQUARE, 无滤波)")
+    else:
+        detector = ArucoDetector.from_config(intrinsics, marker_cfg, detection_cfg)
+        detector.set_temporal_filter(use_temporal_filter)
+        raw_detector = None
+        logger.info("检测模式: ArucoDetector (%s, 多方法 PnP)",
+                    "时序滤波开启" if use_temporal_filter else "无时序滤波")
+
+    # 标记ID配置
+    insert_marker_id = args.target_marker
+    takegun_marker_id = args.takegun_marker
+    det_lock = threading.Lock()
+    latest_det = {}
+    latest_det_frame = None
+    stop_event = threading.Event()
+    abort_event = threading.Event()
+    abort_listener_stop = threading.Event()
+
+    def _detection_loop():
+        nonlocal latest_det, latest_det_frame
+        while not stop_event.is_set():
+            ok_d, frm = camera.read_frame()
+            if not ok_d or frm is None:
+                time.sleep(0.005)
+                continue
+            frm = frm.copy()
+            if use_raw:
+                gray = cv2.cvtColor(frm, cv2.COLOR_BGR2GRAY) if frm.ndim == 3 else frm
+                result = detect_raw_frame(gray, raw_detector, valid_ids, marker_sizes, K, dist)
+            else:
+                result = detector.detect(frm)
+            with det_lock:
+                latest_det = result
+                latest_det_frame = frm
+
+    det_thread = threading.Thread(target=_detection_loop, daemon=True)
+    det_thread.start()
+    abort_thread = start_abort_key_listener(abort_event, abort_listener_stop)
+    logger.info("自动流程就绪：磁吸取枪 → 双目粗定位 → 单目细定位 → 力控插拔 → 归枪 (检测线程已启动)")
+
+    auto_config_path = args.auto_config
+    if not os.path.isabs(auto_config_path):
+        auto_config_path = os.path.join(_ROOT, auto_config_path)
+    auto_cfg = load_auto_flow_config(
+        auto_config_path,
+        fallback_take_retract_mm=insert_mm_take,
+    )
+    logger.info("自动流程配置已加载: %s", auto_config_path)
+
+    def _read_alignment_context(marker_type):
+        check_abort(abort_event, f"读取{marker_type}对准上下文")
+        marker_id = takegun_marker_id if marker_type == "取枪" else insert_marker_id
+        T_ref = T_aruco2cam_ref_takegun if marker_type == "取枪" else T_aruco2cam_ref_insert
+        if T_ref is None:
+            return None
+
+        with det_lock:
+            det = dict(latest_det)
+        target = det.get(marker_id)
+        if target is None:
+            return None
+
+        tcp_now = get_robot_tcp_pose_mm(robot, robot_cfg) if robot_connected else None
+        if tcp_now is None:
+            return None
+
+        T_g2b_now = pose_to_matrix(tcp_now)
+        T_cur = aruco_to_matrix(target)
+        T_target = compute_new_tool_pose(
+            base_from_tool_old=T_g2b_now,
+            cam_from_target_old=T_cur,
+            tool_from_cam=T_c2g,
+            cam_from_target_new=T_ref,
+        )
+        trans, rot = compute_pose_error(T_g2b_now, T_target)
+        aruco_xyz, aruco_norm, aruco_rot = compute_pose_error_in_frame(T_cur, T_ref)
+        return {
+            "target_pose": matrix_to_pose(T_target),
+            "trans_err": trans,
+            "rot_err": rot,
+            "aruco_norm": aruco_norm,
+            "aruco_rot": aruco_rot,
+            "aruco_xyz": aruco_xyz,
+        }
+
+    def _wait_alignment_context(marker_type, timeout_s=5.0):
+        deadline = time.time() + float(timeout_s)
+        while time.time() < deadline:
+            check_abort(abort_event, f"等待{marker_type}视觉检测")
+            ctx = _read_alignment_context(marker_type)
+            if ctx is not None:
+                return ctx
+            sleep_with_abort(0.05, abort_event, interval_s=0.05)
+        return None
+
+    def _auto_align(marker_type):
+        check_abort(abort_event, f"{marker_type}视觉对准")
+        if args.align_max_attempts <= 0:
+            raise RuntimeError("--align-max-attempts 必须大于 0")
+
+        for attempt in range(1, args.align_max_attempts + 1):
+            check_abort(abort_event, f"{marker_type}视觉对准第 {attempt} 次")
+            ctx = _wait_alignment_context(marker_type)
+            if ctx is None:
+                raise RuntimeError(f"自动{marker_type}对准失败：未检测到 marker 或无法读取 TCP")
+            logger.info(
+                "自动%s对准 #%d/%d: ArUco误差=%.2f mm %.2f deg, 运动误差=%.2f mm %.2f deg",
+                marker_type, attempt, args.align_max_attempts,
+                ctx["aruco_norm"], ctx["aruco_rot"], ctx["trans_err"], ctx["rot_err"],
+            )
+            if ctx["aruco_norm"] <= args.align_success_mm:
+                logger.info("自动%s对准已达阈值 %.2f mm", marker_type, args.align_success_mm)
+                return True
+
+            safe, reason = check_oneshot_safety(
+                ctx["trans_err"], ctx["rot_err"], args.max_trans, args.max_rot)
+            if not safe:
+                raise RuntimeError(reason)
+            if args.no_robot:
+                logger.info("[DRY RUN] 不执行自动%s对准运动", marker_type)
+                return True
+            if not ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(法兰)"):
+                raise RuntimeError("切换到法兰工具坐标系失败")
+            if not execute_move(robot, ctx["target_pose"], timeout=args.move_timeout):
+                raise RuntimeError(f"自动{marker_type}对准运动失败")
+            sleep_with_abort(0.3, abort_event, interval_s=0.05)
+
+        ctx = _wait_alignment_context(marker_type)
+        if ctx is not None and ctx["aruco_norm"] <= args.align_success_mm:
+            logger.info("自动%s对准已达阈值 %.2f mm", marker_type, args.align_success_mm)
+            return True
+        last_err = "unknown" if ctx is None else f"{ctx['aruco_norm']:.2f} mm"
+        raise RuntimeError(f"自动{marker_type}对准超过次数仍未达标，最后误差={last_err}")
+
+    def _auto_move_pose(pose, label, timeout=None):
+        check_abort(abort_event, label)
+        logger.info("%s: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f", label, *pose)
+        if args.no_robot:
+            logger.info("[DRY RUN] 不执行%s", label)
+            return True
+        if not robot_connected:
+            raise RuntimeError(f"{label}失败：机械臂未连接")
+        if not ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(法兰)"):
+            raise RuntimeError("切换到法兰工具坐标系失败")
+        if not execute_move(robot, pose, timeout=timeout or args.move_timeout):
+            raise RuntimeError(f"{label}运动失败")
+        return True
+
+    def _auto_tool_z_move(distance_mm, label):
+        check_abort(abort_event, label)
+        if args.no_robot:
+            logger.info("[DRY RUN] 不执行%s: %.2f mm", label, distance_mm)
+            return True
+        if not robot_connected:
+            raise RuntimeError(f"{label}失败：机械臂未连接")
+        current_tool_pose = get_tcp_pose_in_tool_mm(
+            robot, robot_cfg, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)")
+        if current_tool_pose is None:
+            raise RuntimeError(f"{label}失败：无法读取当前 2 号工具坐标系 TCP")
+        target_pose_tool = offset_pose_along_tool_axis(current_tool_pose, float(distance_mm), axis='z')
+        safe, reason = check_oneshot_safety(abs(distance_mm), 0.0, args.max_trans, args.max_rot)
+        if not safe:
+            raise RuntimeError(reason)
+        logger.info("%s: 沿工具 z 轴移动 %.2f mm", label, distance_mm)
+        logger.info("  坐标系2当前 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                    *current_tool_pose)
+        logger.info("  坐标系2目标 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                    *target_pose_tool)
+        if not ensure_tool_id(robot, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)"):
+            raise RuntimeError("切换到插入工具坐标系失败")
+        ok = execute_move(robot, target_pose_tool, timeout=args.move_timeout)
+        ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(法兰)")
+        if not ok:
+            raise RuntimeError(f"{label}运动失败")
+        return True
+
+    def _auto_set_magnet(enabled):
+        nonlocal magnet_state
+        check_abort(abort_event, "磁吸控制")
+        logger.info("自动%s磁吸装置...", "吸合" if enabled else "断开")
+        if args.no_robot:
+            logger.info("[DRY RUN] 不执行磁吸%s", "吸合" if enabled else "断开")
+            magnet_state = enabled
+            return True
+        if not magnet_control(enabled):
+            raise RuntimeError("磁吸装置%s失败" % ("吸合" if enabled else "断开"))
+        magnet_state = enabled
+        return True
+
+    def _auto_joint_move(joints, label):
+        check_abort(abort_event, label)
+        logger.info("%s: %s", label, ", ".join(f"{v:.3f}" for v in joints))
+        if args.no_robot:
+            logger.info("[DRY RUN] 不执行%s", label)
+            return True
+        if not robot_connected:
+            raise RuntimeError(f"{label}失败：机械臂未连接")
+        move_joint = getattr(robot, 'arm_move_joint', None)
+        if not callable(move_joint):
+            raise RuntimeError("当前机械臂驱动不支持 arm_move_joint，无法执行归枪关节运动")
+        ret = move_joint(joints)
+        if ret is False:
+            raise RuntimeError(f"{label}失败")
+        return True
+
+    def _auto_force_insert():
+        check_abort(abort_event, "力控插入")
+        if args.no_robot:
+            logger.info("[DRY RUN] 不执行 KEBA 力控插入")
+            return True
+        if not execute_keba_force_mode(robot, 1):
+            raise RuntimeError("4.1 力控插入下发失败")
+        return True
+
+    def _auto_force_retract():
+        check_abort(abort_event, "力控拔出")
+        if args.no_robot:
+            logger.info("[DRY RUN] 不执行 KEBA 力控拔出")
+            return True
+        if not execute_keba_force_mode(
+            robot, 3, displace_target=args.force_retract_target):
+            raise RuntimeError("4.3 力控拔出下发失败")
+        return True
+
+    def _auto_return_final_and_release():
+        check_abort(abort_event, "归枪最终关节点并关闭磁吸")
+        _auto_joint_move(auto_cfg.return_final_joint, "5.2 归枪最终关节点")
+        _auto_set_magnet(False)
+        return True
+
+    def _stage(index, total, name, action):
+        check_abort(abort_event, name)
+        logger.info(format_stage_log(index, total, name, "START"))
+        try:
+            result = action()
+        except AutoAbortError:
+            logger.warning(format_stage_log(index, total, name, "ABORT"))
+            raise
+        except Exception:
+            logger.exception(format_stage_log(index, total, name, "FAIL"))
+            raise
+        check_abort(abort_event, name)
+        logger.info(format_stage_log(index, total, name, "DONE"))
+        return result
+
+    def _run_auto_flow():
+        total = 14
+        logger.info("========== 自动流程开始，共 %d 个阶段 ==========", total)
+        _stage(1, total, "运动到取枪 TCP 位置",
+               lambda: _auto_move_pose(auto_cfg.gun_pickup_pose, "1.1 运动到取枪 TCP 位置",
+                                       timeout=auto_cfg.move_timeout_s))
+        _stage(2, total, "取枪视觉对准",
+               lambda: _auto_align("取枪"))
+        _stage(3, total, "开启磁吸",
+               lambda: _auto_set_magnet(True))
+        _stage(4, total, "取枪插入",
+               lambda: _auto_tool_z_move(auto_cfg.gun_pickup_insert_mm, "1.4 取枪插入"))
+        _stage(5, total, "取枪退出",
+               lambda: _auto_tool_z_move(-auto_cfg.gun_pickup_retract_mm, "1.5 取枪退出"))
+        _stage(6, total, "双目粗定位/预设粗定位",
+               lambda: _auto_move_pose(auto_cfg.stereo_coarse_pose, "2 双目粗定位/预设粗定位",
+                                       timeout=auto_cfg.move_timeout_s))
+        _stage(7, total, "插枪视觉对准",
+               lambda: _auto_align("插枪"))
+        _stage(8, total, "插枪普通插入",
+               lambda: _auto_tool_z_move(auto_cfg.charge_insert_mm, "3.2 插枪普通插入"))
+        _stage(9, total, "力控插入",
+               _auto_force_insert)
+        _stage(10, total, f"力控插入等待 {args.force_insert_wait_s:.2f}s",
+               lambda: sleep_with_abort(
+                   args.force_insert_wait_s, abort_event, interval_s=0.1))
+        _stage(11, total, "力控拔出",
+               _auto_force_retract)
+        _stage(12, total, "归枪预备关节点",
+               lambda: _auto_joint_move(auto_cfg.return_pre_joint, "5.1 归枪预备关节点"))
+        _stage(13, total, "归枪最终关节点并关闭磁吸",
+               _auto_return_final_and_release)
+        _stage(14, total, "归枪退出(保持按1距离)",
+               lambda: _auto_tool_z_move(-auto_cfg.gun_pickup_retract_mm, "5.4 归枪退出(保持按1距离)"))
+        logger.info("========== 自动流程完成，共 %d 个阶段 ==========", total)
+
+    try:
+        _run_auto_flow()
+    except AutoAbortError as exc:
+        logger.warning("[AUTO][ABORT] %s，已停止后续阶段", exc)
+    finally:
+        stop_event.set()
+        abort_listener_stop.set()
+        det_thread.join(timeout=2.0)
+        abort_thread.join(timeout=1.0)
+        cv2.destroyAllWindows()
+        if camera is not None:
+            camera.close()
+        if robot is not None:
+            robot.disconnect()
+
+
+if __name__ == '__main__':
+    main()

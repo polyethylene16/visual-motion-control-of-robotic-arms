@@ -37,12 +37,17 @@ motion:
 
 # ── 插入 / 后退距离 (mm) ──
 distances:
-  gun_pickup_insert_mm: 50.0
-  gun_pickup_retract_mm: 60.0
-  charge_insert_mm: 80.0
+  gun_pickup_insert_mm: 351.0
+  gun_pickup_retract_mm: 351.0
+  charge_insert_mm: 100.0
   charge_retract_mm: 100.0
   gun_return_insert_mm: 50.0
-  gun_return_retract_mm: 60.0
+  gun_return_retract_mm: 351.0
+
+# ── 归枪关节点（原 v3 按键 6 / 7）──
+return_gun:
+  pre_joint: [5.266, -72.876, 70.155, 131.741, 87.884, -84.064]
+  final_joint: [5.167, -76.472, 61.907, 127.093, 87.977, -84.083]
 
 # ── 力控参数（贯穿 FORCE_INSERT → WAIT_CHARGING → FORCE_RETRACT）──
 force_control:
