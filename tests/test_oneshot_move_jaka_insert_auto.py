@@ -3,12 +3,40 @@ import tempfile
 import threading
 import unittest
 
+import numpy as np
 import yaml
 
 from scripts import oneshot_move_jaka_insert_auto as script
 
 
 class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
+    def test_default_auto_config_uses_current_v3_key_6_and_7_return_joints(self):
+        cfg = script.load_auto_flow_config(
+            "config/auto_charge.yaml", fallback_take_retract_mm=300.0)
+
+        self.assertEqual(
+            [7.706, -67.135, 84.520, 141.119, 85.270, -90.092],
+            cfg.return_pre_joint,
+        )
+        self.assertEqual(
+            [7.029, -77.154, 60.712, 127.340, 85.936, -90.216],
+            cfg.return_final_joint,
+        )
+
+    def test_default_auto_config_uses_current_v3_insert_distances(self):
+        cfg = script.load_auto_flow_config(
+            "config/auto_charge.yaml", fallback_take_retract_mm=300.0)
+
+        self.assertEqual(95.0, cfg.charge_insert_mm)
+        self.assertEqual(352.0, cfg.gun_pickup_insert_mm)
+        self.assertEqual(352.0, cfg.gun_pickup_retract_mm)
+
+    def test_parse_args_defaults_match_current_v3_insert_distances(self):
+        args = script.parse_args([])
+
+        self.assertEqual(9.5, args.insert_cm_insert)
+        self.assertEqual(35.2, args.insert_cm_take)
+
     def test_parse_args_accepts_auto_flow_options(self):
         args = script.parse_args([
             "--auto",
@@ -26,6 +54,10 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
             "0.5",
             "--force-insert-wait-s",
             "5.5",
+            "--force-retract-wait-s",
+            "7.5",
+            "--force-retract-done-timeout-s",
+            "20",
             "--no-robot",
         ])
 
@@ -37,6 +69,38 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
         self.assertEqual(5, args.align_stable_samples)
         self.assertEqual(0.5, args.align_stable_spread_mm)
         self.assertEqual(5.5, args.force_insert_wait_s)
+        self.assertEqual(7.5, args.force_retract_wait_s)
+        self.assertEqual(20.0, args.force_retract_done_timeout_s)
+
+    def test_preview_is_enabled_by_default_and_can_be_disabled(self):
+        self.assertTrue(script.parse_args([]).show)
+        self.assertFalse(script.parse_args(["--no-show"]).show)
+
+    def test_preview_frame_draws_marker_overlay(self):
+        frame = np.zeros((120, 160, 3), dtype=np.uint8)
+        detections = {
+            2: {
+                "filtered_corners": np.array(
+                    [[10, 10], [40, 10], [40, 40], [10, 40]], dtype=float),
+            },
+        }
+        stage_state = {
+            "status": "START",
+            "index": 7,
+            "total": 14,
+            "name": "插枪视觉对准",
+            "alignment": {
+                "marker_type": "插枪",
+                "aruco_norm": 0.8,
+                "aruco_rot": 1.2,
+                "aruco_xyz": np.array([0.1, -0.2, 0.3]),
+            },
+        }
+
+        vis = script.make_preview_frame(frame, detections, stage_state, 2, 0)
+
+        self.assertEqual(frame.shape, vis.shape)
+        self.assertGreater(int(vis.sum()), 0)
 
     def test_pick_stable_alignment_context_uses_middle_error_when_spread_is_small(self):
         contexts = [
@@ -184,6 +248,82 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
             script.sleep_with_abort(5.0, abort_event, interval_s=0.1, sleep_fn=fake_sleep)
 
         self.assertEqual([0.1], calls)
+
+    def test_wait_keba_motion_done_waits_until_common_status_is_idle(self):
+        abort_event = threading.Event()
+
+        class _Robot:
+            def __init__(self):
+                self.statuses = [1, 1, 0]
+                self.calls = 0
+
+            def get_status(self):
+                self.calls += 1
+                return self.statuses.pop(0)
+
+        sleeps = []
+        robot = _Robot()
+
+        self.assertTrue(script.wait_keba_motion_done(
+            robot,
+            abort_event,
+            timeout_s=1.0,
+            poll_interval_s=0.1,
+            sleep_fn=sleeps.append,
+        ))
+        self.assertEqual(3, robot.calls)
+        self.assertEqual([0.1, 0.1], sleeps)
+
+    def test_wait_keba_motion_done_uses_raw_keba_done_flag_when_needed(self):
+        abort_event = threading.Event()
+
+        class _Robot:
+            def __init__(self):
+                self.flags = [0, 1]
+
+            def get_keba_motion_done(self):
+                return self.flags.pop(0)
+
+        sleeps = []
+
+        self.assertTrue(script.wait_keba_motion_done(
+            _Robot(),
+            abort_event,
+            timeout_s=1.0,
+            poll_interval_s=0.1,
+            sleep_fn=sleeps.append,
+        ))
+        self.assertEqual([0.1], sleeps)
+
+    def test_execute_joint_move_waits_for_motion_done_before_returning(self):
+        abort_event = threading.Event()
+
+        class _Robot:
+            def __init__(self):
+                self.joints = None
+                self.statuses = [1, 0]
+
+            def arm_move_joint(self, joints):
+                self.joints = list(joints)
+                return True
+
+            def get_status(self):
+                return self.statuses.pop(0)
+
+        sleeps = []
+        robot = _Robot()
+
+        self.assertTrue(script.execute_joint_move_and_wait(
+            robot,
+            [1, 2, 3, 4, 5, 6],
+            "归枪最终关节点",
+            abort_event,
+            timeout_s=1.0,
+            poll_interval_s=0.1,
+            sleep_fn=sleeps.append,
+        ))
+        self.assertEqual([1, 2, 3, 4, 5, 6], robot.joints)
+        self.assertEqual([0.1], sleeps)
 
     def test_abort_key_handler_sets_event_for_q_and_escape(self):
         abort_event = threading.Event()
