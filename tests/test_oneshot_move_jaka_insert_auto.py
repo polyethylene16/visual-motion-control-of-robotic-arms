@@ -54,6 +54,8 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
             "0.5",
             "--force-insert-wait-s",
             "5.5",
+            "--force-insert-done-timeout-s",
+            "21",
             "--force-retract-wait-s",
             "7.5",
             "--force-retract-done-timeout-s",
@@ -69,6 +71,7 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
         self.assertEqual(5, args.align_stable_samples)
         self.assertEqual(0.5, args.align_stable_spread_mm)
         self.assertEqual(5.5, args.force_insert_wait_s)
+        self.assertEqual(21.0, args.force_insert_done_timeout_s)
         self.assertEqual(7.5, args.force_retract_wait_s)
         self.assertEqual(20.0, args.force_retract_done_timeout_s)
 
@@ -323,6 +326,32 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
             sleep_fn=sleeps.append,
         ))
         self.assertEqual([1, 2, 3, 4, 5, 6], robot.joints)
+        self.assertEqual([0.1], sleeps)
+
+    def test_wait_force_motion_done_waits_fixed_delay_before_done_flag(self):
+        abort_event = threading.Event()
+
+        class _Robot:
+            def __init__(self):
+                self.statuses = [1, 0]
+
+            def get_status(self):
+                return self.statuses.pop(0)
+
+        sleeps = []
+        fixed_waits = []
+
+        self.assertTrue(script.wait_force_motion_done(
+            _Robot(),
+            abort_event,
+            fixed_wait_s=6.0,
+            done_timeout_s=1.0,
+            label="力控插入",
+            done_context="KEBA 插枪完成标志位",
+            sleep_fn=sleeps.append,
+            fixed_wait_fn=lambda seconds, _abort_event: fixed_waits.append(seconds),
+        ))
+        self.assertEqual([6.0], fixed_waits)
         self.assertEqual([0.1], sleeps)
 
     def test_abort_key_handler_sets_event_for_q_and_escape(self):

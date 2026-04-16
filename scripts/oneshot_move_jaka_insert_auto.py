@@ -242,6 +242,38 @@ def execute_joint_move_and_wait(
     return True
 
 
+def wait_force_motion_done(
+    robot,
+    abort_event,
+    fixed_wait_s,
+    done_timeout_s,
+    label,
+    done_context,
+    poll_interval_s=0.1,
+    sleep_fn=time.sleep,
+    fixed_wait_fn=None,
+):
+    logger.info("%s固定等待 %.2fs", label, fixed_wait_s)
+    if fixed_wait_fn is None:
+        sleep_with_abort(float(fixed_wait_s), abort_event, interval_s=poll_interval_s)
+    else:
+        fixed_wait_fn(float(fixed_wait_s), abort_event)
+    logger.info(
+        "固定等待完成，继续等待 %s（超时 %.2fs）",
+        done_context,
+        done_timeout_s,
+    )
+    wait_keba_motion_done(
+        robot,
+        abort_event,
+        timeout_s=done_timeout_s,
+        poll_interval_s=poll_interval_s,
+        sleep_fn=sleep_fn,
+        context=done_context,
+    )
+    return True
+
+
 def pick_stable_alignment_context(contexts, max_spread_mm):
     if not contexts:
         return None, None
@@ -506,6 +538,8 @@ def parse_args(argv=None):
                         help='稳定窗口内 ArUco 平移误差最大波动 mm（默认 0.5）')
     parser.add_argument('--force-insert-wait-s', type=float, default=6.0,
                         help='力控插入后等待再拔出的秒数（默认 6.0）')
+    parser.add_argument('--force-insert-done-timeout-s', type=float, default=30.0,
+                        help='固定等待后继续等待 KEBA 插枪完成标志位的超时秒数（默认 30.0）')
     parser.add_argument('--force-retract-wait-s', type=float, default=6.0,
                         help='力控拔出后等待再归枪的秒数（默认 6.0）')
     parser.add_argument('--force-retract-done-timeout-s', type=float, default=30.0,
@@ -910,6 +944,21 @@ def main():
             raise RuntimeError("4.1 力控插入下发失败")
         return True
 
+    def _auto_force_insert_wait_done():
+        check_abort(abort_event, "力控插入等待完成")
+        if args.no_robot:
+            logger.info("[DRY RUN] 不等待 KEBA 力控插入完成")
+            return True
+        return wait_force_motion_done(
+            robot,
+            abort_event,
+            fixed_wait_s=args.force_insert_wait_s,
+            done_timeout_s=args.force_insert_done_timeout_s,
+            label="力控插入",
+            done_context="KEBA 插枪完成标志位",
+            poll_interval_s=0.1,
+        )
+
     def _auto_force_retract():
         check_abort(abort_event, "力控拔出")
         if args.no_robot:
@@ -918,20 +967,15 @@ def main():
         if not execute_keba_force_mode(
             robot, 3, displace_target=args.force_retract_target):
             raise RuntimeError("4.3 力控拔出下发失败")
-        logger.info("力控拔出固定等待 %.2fs", args.force_retract_wait_s)
-        sleep_with_abort(args.force_retract_wait_s, abort_event, interval_s=0.1)
-        logger.info(
-            "固定等待完成，继续等待 KEBA 拔枪完成标志位（超时 %.2fs）",
-            args.force_retract_done_timeout_s,
-        )
-        wait_keba_motion_done(
+        return wait_force_motion_done(
             robot,
             abort_event,
-            timeout_s=args.force_retract_done_timeout_s,
+            fixed_wait_s=args.force_retract_wait_s,
+            done_timeout_s=args.force_retract_done_timeout_s,
+            label="力控拔出",
+            done_context="KEBA 拔枪完成标志位",
             poll_interval_s=0.1,
-            context="KEBA 拔枪完成标志位",
         )
-        return True
 
     def _auto_return_final_and_release():
         check_abort(abort_event, "归枪最终关节点并关闭磁吸")
@@ -991,9 +1035,8 @@ def main():
                lambda: _auto_tool_z_move(auto_cfg.charge_insert_mm, "3.2 插枪普通插入"))
         _stage(9, total, "力控插入",
                _auto_force_insert)
-        _stage(10, total, f"力控插入等待 {args.force_insert_wait_s:.2f}s",
-               lambda: sleep_with_abort(
-                   args.force_insert_wait_s, abort_event, interval_s=0.1))
+        _stage(10, total, f"力控插入等待并确认完成 {args.force_insert_wait_s:.2f}s",
+               _auto_force_insert_wait_done)
         _stage(11, total, "力控拔出",
                _auto_force_retract)
         _stage(12, total, "归枪预备关节点",
