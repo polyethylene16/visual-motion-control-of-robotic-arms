@@ -37,12 +37,12 @@ motion:
 
 # ── 插入 / 后退距离 (mm) ──
 distances:
-  gun_pickup_insert_mm: 352.0
-  gun_pickup_retract_mm: 352.0
+  gun_pickup_insert_mm: 353.0
+  gun_pickup_retract_mm: 353.0
   charge_insert_mm: 95.0
   charge_retract_mm: 100.0
   gun_return_insert_mm: 50.0
-  gun_return_retract_mm: 352.0
+  gun_return_retract_mm: 353.0
 
 # ── 归枪关节点（原 v3 按键 6 / 7）──
 return_gun:

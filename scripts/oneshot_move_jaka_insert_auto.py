@@ -74,6 +74,33 @@ MARKER_DISPLAY_NAMES = {
     "取枪": "Take",
 }
 
+PREVIEW_STAGE_NAMES = {
+    "等待自动流程": "Waiting for auto flow",
+    "运动到取枪 TCP 位置": "Move to gun pickup TCP",
+    "取枪视觉对准": "Align gun pickup marker",
+    "开启磁吸": "Enable magnet",
+    "取枪插入": "Gun pickup insert",
+    "取枪退出": "Gun pickup retract",
+    "双目粗定位/预设粗定位": "Stereo coarse move",
+    "插枪视觉对准": "Align charge marker",
+    "插枪普通插入": "Charge insert",
+    "力控插入": "Force insert",
+    "力控拔出": "Force retract",
+    "归枪预备关节点": "Return pre joint",
+    "归枪最终关节点": "Return final joint",
+    "关闭磁吸并归枪退出(保持按1距离)": "Release magnet and return retract",
+}
+
+PREVIEW_STATUS_NAMES = {
+    "等待": "WAIT",
+    "START": "START",
+    "DONE": "DONE",
+    "FAIL": "FAIL",
+    "ABORT": "ABORT",
+}
+
+PREVIEW_TARGET_SIZE = (1280, 720)
+
 
 @dataclass
 class AutoFlowConfig:
@@ -220,6 +247,7 @@ def execute_joint_move_and_wait(
     abort_event,
     timeout_s=30.0,
     poll_interval_s=0.1,
+    initial_wait_s=8.0,
     sleep_fn=time.sleep,
 ):
     move_joint = getattr(robot, 'arm_move_joint', None)
@@ -230,7 +258,13 @@ def execute_joint_move_and_wait(
     if ret is False:
         raise RuntimeError(f"{label}失败")
 
-    logger.info("%s指令已下发，等待关节运动到位...", label)
+    if initial_wait_s > 0:
+        logger.info("%s指令已下发，先等待 %.2fs 再确认关节运动到位...", label, initial_wait_s)
+        sleep_fn(float(initial_wait_s))
+        check_abort(abort_event, f"等待 {label}固定延时")
+    else:
+        logger.info("%s指令已下发，等待关节运动到位...", label)
+
     wait_keba_motion_done(
         robot,
         abort_event,
@@ -240,6 +274,12 @@ def execute_joint_move_and_wait(
         context=f"{label}到位标志位",
     )
     return True
+
+
+def run_return_release_and_retract(set_magnet_fn, retract_fn):
+    if not set_magnet_fn(False):
+        return False
+    return bool(retract_fn())
 
 
 def wait_force_motion_done(
@@ -285,7 +325,81 @@ def pick_stable_alignment_context(contexts, max_spread_mm):
     return ordered[len(ordered) // 2], spread
 
 
-def start_abort_key_listener(abort_event, stop_event):
+def should_finish_alignment(attempt, aruco_norm_mm, success_mm=1.0, min_attempts=4):
+    return int(attempt) >= int(min_attempts) and float(aruco_norm_mm) <= float(success_mm)
+
+
+def handle_step_key(ch, step_event, step_key):
+    if step_event is None:
+        return False
+    if ch == step_key:
+        step_event.set()
+        return True
+    return False
+
+
+def wait_manual_step(step_event, abort_event, label, step_key="g",
+                     poll_interval_s=0.1, sleep_fn=time.sleep):
+    logger.info("[AUTO][STEP] 等待按键 '%s' 执行：%s", step_key, label)
+    while not step_event.is_set():
+        check_abort(abort_event, f"等待手动单步确认: {label}")
+        sleep_fn(float(poll_interval_s))
+    step_event.clear()
+    check_abort(abort_event, f"手动单步确认后: {label}")
+    return True
+
+
+def run_auto_stage(
+    index,
+    total,
+    name,
+    action,
+    abort_event,
+    stage_state,
+    stage_lock,
+    manual_step=False,
+    step_event=None,
+    step_key="g",
+    sleep_fn=time.sleep,
+):
+    if manual_step:
+        wait_manual_step(
+            step_event,
+            abort_event,
+            f"阶段 {int(index):02d}/{int(total):02d} {name}",
+            step_key=step_key,
+            sleep_fn=sleep_fn,
+        )
+    check_abort(abort_event, name)
+    with stage_lock:
+        stage_state.update({
+            "status": "START",
+            "index": int(index),
+            "total": int(total),
+            "name": name,
+            "alignment": None,
+        })
+    logger.info(format_stage_log(index, total, name, "START"))
+    try:
+        result = action()
+    except AutoAbortError:
+        with stage_lock:
+            stage_state["status"] = "ABORT"
+        logger.warning(format_stage_log(index, total, name, "ABORT"))
+        raise
+    except Exception:
+        with stage_lock:
+            stage_state["status"] = "FAIL"
+        logger.exception(format_stage_log(index, total, name, "FAIL"))
+        raise
+    check_abort(abort_event, name)
+    with stage_lock:
+        stage_state["status"] = "DONE"
+    logger.info(format_stage_log(index, total, name, "DONE"))
+    return result
+
+
+def start_abort_key_listener(abort_event, stop_event, step_event=None, step_key="g"):
     def _listen():
         if not sys.stdin.isatty():
             logger.info("[AUTO][ABORT] stdin 不是 TTY，键盘软件中止监听未启用")
@@ -304,6 +418,8 @@ def start_abort_key_listener(abort_event, stop_event):
                 if handle_abort_key(ch, abort_event):
                     logger.warning("[AUTO][ABORT] 收到键盘中止请求")
                     return
+                if handle_step_key(ch, step_event, step_key):
+                    logger.info("[AUTO][STEP] 收到键盘单步确认")
         finally:
             termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
 
@@ -345,6 +461,14 @@ def marker_display_name(marker_type):
     return MARKER_DISPLAY_NAMES.get(marker_type, "Unknown")
 
 
+def preview_stage_name(stage_name):
+    return PREVIEW_STAGE_NAMES.get(stage_name, stage_name if stage_name.isascii() else "Auto stage")
+
+
+def preview_status_name(status):
+    return PREVIEW_STATUS_NAMES.get(status, status if str(status).isascii() else "WAIT")
+
+
 def draw_marker_overlay(vis, detections, insert_marker_id, takegun_marker_id):
     marker_labels = {
         insert_marker_id: "Insert",
@@ -376,16 +500,17 @@ def make_preview_frame(frame, detections, stage_state, insert_marker_id, takegun
     draw_marker_overlay(vis, detections, insert_marker_id, takegun_marker_id)
 
     h, w = vis.shape[:2]
-    if w > 1280:
-        scale = 1280.0 / float(w)
-        vis = cv2.resize(vis, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    target_w, target_h = PREVIEW_TARGET_SIZE
+    if w != target_w or h != target_h:
+        interpolation = cv2.INTER_AREA if w > target_w or h > target_h else cv2.INTER_LINEAR
+        vis = cv2.resize(vis, (target_w, target_h), interpolation=interpolation)
         h, w = vis.shape[:2]
 
     y = 24
-    stage_status = stage_state.get("status", "WAIT")
+    stage_status = preview_status_name(stage_state.get("status", "WAIT"))
     stage_index = stage_state.get("index", 0)
     stage_total = stage_state.get("total", 0)
-    stage_name = stage_state.get("name", "等待自动流程")
+    stage_name = preview_stage_name(stage_state.get("name", "等待自动流程"))
     if stage_total:
         put_text(vis, f"AUTO [{stage_index:02d}/{stage_total:02d}] {stage_status} {stage_name}",
                  y, (255, 255, 255))
@@ -460,6 +585,44 @@ def execute_move(robot, step_pose_6dof, timeout=MOVE_TIMEOUT):
     return ok
 
 
+def execute_move_and_wait_motion_done(
+    robot,
+    step_pose_6dof,
+    abort_event,
+    initial_wait_s=8.0,
+    done_timeout_s=30.0,
+    poll_interval_s=0.1,
+    sleep_fn=time.sleep,
+):
+    cart = CartesianPose(
+        x=step_pose_6dof[0], y=step_pose_6dof[1], z=step_pose_6dof[2],
+        rx=step_pose_6dof[3], ry=step_pose_6dof[4], rz=step_pose_6dof[5],
+    )
+    move_linear = getattr(robot, 'move_linear', None)
+    if not callable(move_linear):
+        return execute_move(robot, step_pose_6dof, timeout=done_timeout_s)
+
+    logger.info("执行运动...")
+    ret = move_linear(cart)
+    if ret != 0:
+        logger.warning("运动下发失败")
+        return False
+    if initial_wait_s > 0:
+        logger.info("运动指令已下发，先等待 %.2fs 再确认 KEBA 运动完成...", initial_wait_s)
+        sleep_fn(float(initial_wait_s))
+        check_abort(abort_event, "等待 KEBA 运动固定延时")
+    wait_keba_motion_done(
+        robot,
+        abort_event,
+        timeout_s=done_timeout_s,
+        poll_interval_s=poll_interval_s,
+        sleep_fn=sleep_fn,
+        context="KEBA 运动完成标志位",
+    )
+    logger.info("运动完成")
+    return True
+
+
 def execute_keba_force_mode(robot, mode, displace_target=0):
     """执行 KEBA mode_1/mode_3 力控动作。"""
     move_force = getattr(robot, 'move_force', None)
@@ -524,8 +687,10 @@ def parse_args(argv=None):
                         help=argparse.SUPPRESS)
     parser.add_argument('--auto-config', type=str, default='config/auto_charge.yaml',
                         help='自动流程配置文件')
-    parser.add_argument('--align-max-attempts', type=int, default=5,
-                        help='自动视觉对准最大次数（默认 5）')
+    parser.add_argument('--align-min-attempts', type=int, default=4,
+                        help='自动视觉对准最少次数（默认 4）')
+    parser.add_argument('--align-max-attempts', type=int, default=6,
+                        help='自动视觉对准最大次数（默认 6）')
     parser.add_argument('--align-success-mm', type=float, default=1.0,
                         help='自动视觉对准成功阈值 mm（默认 1.0）')
     parser.add_argument('--align-settle-s', type=float, default=0.4,
@@ -544,6 +709,16 @@ def parse_args(argv=None):
                         help='力控拔出后等待再归枪的秒数（默认 6.0）')
     parser.add_argument('--force-retract-done-timeout-s', type=float, default=30.0,
                         help='固定等待后继续等待 KEBA 拔枪完成标志位的超时秒数（默认 30.0）')
+    parser.add_argument('--return-joint-initial-wait-s', type=float, default=8.0,
+                        help='归枪关节运动下发后，读取到位标志前的固定等待秒数（默认 8.0）')
+    parser.add_argument('--manual-step', action='store_true',
+                        help='调试模式：每按一次单步键才执行下一个自动流程阶段')
+    parser.add_argument('--step-key', type=str, default='g',
+                        help="自动流程阶段单步确认按键（默认 'g'）")
+    parser.add_argument('--stage14-retract-initial-wait-s', type=float, default=8.0,
+                        help='第14步 z 轴退出下发后，读取 KEBA 完成标志前的固定等待秒数（默认 8.0）')
+    parser.add_argument('--stage14-retract-done-timeout-s', type=float, default=30.0,
+                        help='第14步 z 轴退出固定等待后继续等待 KEBA 完成标志位的超时秒数（默认 30.0）')
     parser.add_argument('--raw', action='store_true',
                         help='使用 RAW 检测模式（固定 IPPE_SQUARE，且不使用时序滤波）')
     parser.add_argument('--no-temporal-filter', action='store_true',
@@ -559,6 +734,8 @@ def main():
     args = parse_args()
     if args.debug:
         logging.getLogger().setLevel(logging.DEBUG)
+    if len(args.step_key) != 1:
+        raise ValueError("--step-key 必须是单个字符")
 
     insert_mm_take = args.insert_cm_take * 10.0
 
@@ -686,15 +863,25 @@ def main():
                 latest_det = result
                 latest_det_frame = frm
 
+    manual_step_enabled = bool(args.manual_step)
+    step_event = threading.Event() if manual_step_enabled else None
+    active_step_event = step_event
+    active_step_key = args.step_key
     det_thread = threading.Thread(target=_detection_loop, daemon=True)
     det_thread.start()
-    abort_thread = start_abort_key_listener(abort_event, abort_listener_stop)
+    abort_thread = start_abort_key_listener(
+        abort_event,
+        abort_listener_stop,
+        step_event=active_step_event,
+        step_key=active_step_key,
+    )
     preview_thread = None
 
     def _preview_loop():
         win = "JAKA Auto Insert Preview"
         try:
             cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+            cv2.resizeWindow(win, *PREVIEW_TARGET_SIZE)
         except cv2.error as exc:
             logger.warning("画面预览窗口创建失败，已关闭预览: %s", exc)
             return
@@ -723,6 +910,8 @@ def main():
                 abort_event.set()
                 logger.warning("[AUTO][ABORT] 收到预览窗口中止请求")
                 return
+            if key != 255 and handle_step_key(chr(key), active_step_event, active_step_key):
+                logger.info("[AUTO][STEP] 收到预览窗口单步确认")
         try:
             cv2.destroyWindow(win)
         except cv2.error:
@@ -819,8 +1008,12 @@ def main():
 
     def _auto_align(marker_type):
         check_abort(abort_event, f"{marker_type}视觉对准")
+        if args.align_min_attempts <= 0:
+            raise RuntimeError("--align-min-attempts 必须大于 0")
         if args.align_max_attempts <= 0:
             raise RuntimeError("--align-max-attempts 必须大于 0")
+        if args.align_min_attempts > args.align_max_attempts:
+            raise RuntimeError("--align-min-attempts 不能大于 --align-max-attempts")
 
         for attempt in range(1, args.align_max_attempts + 1):
             check_abort(abort_event, f"{marker_type}视觉对准第 {attempt} 次")
@@ -840,8 +1033,16 @@ def main():
                     "aruco_rot": ctx["aruco_rot"],
                     "aruco_xyz": ctx["aruco_xyz"],
                 }
-            if ctx["aruco_norm"] <= args.align_success_mm:
-                logger.info("自动%s对准已达阈值 %.2f mm", marker_type, args.align_success_mm)
+            if should_finish_alignment(
+                attempt,
+                ctx["aruco_norm"],
+                success_mm=args.align_success_mm,
+                min_attempts=args.align_min_attempts,
+            ):
+                logger.info(
+                    "自动%s对准已达阈值 %.2f mm，已完成最少 %d 次对准",
+                    marker_type, args.align_success_mm, args.align_min_attempts,
+                )
                 return True
 
             safe, reason = check_oneshot_safety(
@@ -877,7 +1078,7 @@ def main():
             raise RuntimeError(f"{label}运动失败")
         return True
 
-    def _auto_tool_z_move(distance_mm, label):
+    def _auto_tool_z_move(distance_mm, label, wait_motion_done=False):
         check_abort(abort_event, label)
         if args.no_robot:
             logger.info("[DRY RUN] 不执行%s: %.2f mm", label, distance_mm)
@@ -899,7 +1100,17 @@ def main():
                     *target_pose_tool)
         if not ensure_tool_id(robot, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)"):
             raise RuntimeError("切换到插入工具坐标系失败")
-        ok = execute_move(robot, target_pose_tool, timeout=args.move_timeout)
+        if wait_motion_done:
+            ok = execute_move_and_wait_motion_done(
+                robot,
+                target_pose_tool,
+                abort_event,
+                initial_wait_s=args.stage14_retract_initial_wait_s,
+                done_timeout_s=args.stage14_retract_done_timeout_s,
+                poll_interval_s=0.1,
+            )
+        else:
+            ok = execute_move(robot, target_pose_tool, timeout=args.move_timeout)
         ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(法兰)")
         if not ok:
             raise RuntimeError(f"{label}运动失败")
@@ -933,6 +1144,7 @@ def main():
             abort_event,
             timeout_s=auto_cfg.move_timeout_s,
             poll_interval_s=0.1,
+            initial_wait_s=args.return_joint_initial_wait_s,
         )
 
     def _auto_force_insert():
@@ -977,40 +1189,29 @@ def main():
             poll_interval_s=0.1,
         )
 
-    def _auto_return_final_and_release():
-        check_abort(abort_event, "归枪最终关节点并关闭磁吸")
-        _auto_joint_move(auto_cfg.return_final_joint, "5.2 归枪最终关节点")
-        _auto_set_magnet(False)
-        return True
+    def _auto_release_and_retract():
+        check_abort(abort_event, "关闭磁吸并归枪退出")
+        if not _auto_set_magnet(False):
+            return False
+        return _auto_tool_z_move(
+            -auto_cfg.gun_pickup_retract_mm,
+            "5.4 归枪退出(保持按1距离)",
+            wait_motion_done=True,
+        )
 
     def _stage(index, total, name, action):
-        check_abort(abort_event, name)
-        with stage_lock:
-            stage_state.update({
-                "status": "START",
-                "index": int(index),
-                "total": int(total),
-                "name": name,
-                "alignment": None,
-            })
-        logger.info(format_stage_log(index, total, name, "START"))
-        try:
-            result = action()
-        except AutoAbortError:
-            with stage_lock:
-                stage_state["status"] = "ABORT"
-            logger.warning(format_stage_log(index, total, name, "ABORT"))
-            raise
-        except Exception:
-            with stage_lock:
-                stage_state["status"] = "FAIL"
-            logger.exception(format_stage_log(index, total, name, "FAIL"))
-            raise
-        check_abort(abort_event, name)
-        with stage_lock:
-            stage_state["status"] = "DONE"
-        logger.info(format_stage_log(index, total, name, "DONE"))
-        return result
+        return run_auto_stage(
+            index,
+            total,
+            name,
+            action,
+            abort_event,
+            stage_state,
+            stage_lock,
+            manual_step=manual_step_enabled,
+            step_event=step_event,
+            step_key=args.step_key,
+        )
 
     def _run_auto_flow():
         total = 14
@@ -1041,10 +1242,10 @@ def main():
                _auto_force_retract)
         _stage(12, total, "归枪预备关节点",
                lambda: _auto_joint_move(auto_cfg.return_pre_joint, "5.1 归枪预备关节点"))
-        _stage(13, total, "归枪最终关节点并关闭磁吸",
-               _auto_return_final_and_release)
-        _stage(14, total, "归枪退出(保持按1距离)",
-               lambda: _auto_tool_z_move(-auto_cfg.gun_pickup_retract_mm, "5.4 归枪退出(保持按1距离)"))
+        _stage(13, total, "归枪最终关节点",
+               lambda: _auto_joint_move(auto_cfg.return_final_joint, "5.2 归枪最终关节点"))
+        _stage(14, total, "关闭磁吸并归枪退出(保持按1距离)",
+               _auto_release_and_retract)
         logger.info("========== 自动流程完成，共 %d 个阶段 ==========", total)
 
     try:

@@ -28,8 +28,8 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
             "config/auto_charge.yaml", fallback_take_retract_mm=300.0)
 
         self.assertEqual(95.0, cfg.charge_insert_mm)
-        self.assertEqual(352.0, cfg.gun_pickup_insert_mm)
-        self.assertEqual(352.0, cfg.gun_pickup_retract_mm)
+        self.assertEqual(353.0, cfg.gun_pickup_insert_mm)
+        self.assertEqual(353.0, cfg.gun_pickup_retract_mm)
 
     def test_parse_args_defaults_match_current_v3_insert_distances(self):
         args = script.parse_args([])
@@ -44,6 +44,8 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
             "config/auto_charge.yaml",
             "--align-success-mm",
             "0.8",
+            "--align-min-attempts",
+            "4",
             "--align-max-attempts",
             "4",
             "--align-settle-s",
@@ -60,12 +62,16 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
             "7.5",
             "--force-retract-done-timeout-s",
             "20",
+            "--manual-step",
+            "--step-key",
+            "m",
             "--no-robot",
         ])
 
         self.assertTrue(args.auto)
         self.assertEqual("config/auto_charge.yaml", args.auto_config)
         self.assertEqual(0.8, args.align_success_mm)
+        self.assertEqual(4, args.align_min_attempts)
         self.assertEqual(4, args.align_max_attempts)
         self.assertEqual(0.4, args.align_settle_s)
         self.assertEqual(5, args.align_stable_samples)
@@ -74,10 +80,72 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
         self.assertEqual(21.0, args.force_insert_done_timeout_s)
         self.assertEqual(7.5, args.force_retract_wait_s)
         self.assertEqual(20.0, args.force_retract_done_timeout_s)
+        self.assertTrue(args.manual_step)
+        self.assertEqual("m", args.step_key)
 
     def test_preview_is_enabled_by_default_and_can_be_disabled(self):
         self.assertTrue(script.parse_args([]).show)
         self.assertFalse(script.parse_args(["--no-show"]).show)
+
+    def test_align_defaults_require_four_attempts_and_allow_six_total(self):
+        args = script.parse_args([])
+
+        self.assertEqual(4, args.align_min_attempts)
+        self.assertEqual(6, args.align_max_attempts)
+        self.assertEqual(1.0, args.align_success_mm)
+
+    def test_alignment_success_waits_until_min_attempt_even_if_already_within_1mm(self):
+        self.assertFalse(script.should_finish_alignment(3, 0.5, success_mm=1.0, min_attempts=4))
+        self.assertTrue(script.should_finish_alignment(4, 0.5, success_mm=1.0, min_attempts=4))
+        self.assertFalse(script.should_finish_alignment(4, 1.2, success_mm=1.0, min_attempts=4))
+
+    def test_step_key_sets_manual_step_event(self):
+        event = threading.Event()
+
+        self.assertFalse(script.handle_step_key("x", event, "g"))
+        self.assertFalse(event.is_set())
+        self.assertTrue(script.handle_step_key("g", event, "g"))
+        self.assertTrue(event.is_set())
+
+    def test_wait_manual_step_consumes_existing_step_event(self):
+        abort_event = threading.Event()
+        step_event = threading.Event()
+        step_event.set()
+
+        self.assertTrue(script.wait_manual_step(
+            step_event,
+            abort_event,
+            "断开磁吸",
+            step_key="g",
+            sleep_fn=lambda _seconds: None,
+        ))
+        self.assertFalse(step_event.is_set())
+
+    def test_run_stage_waits_for_manual_step_before_action(self):
+        abort_event = threading.Event()
+        step_event = threading.Event()
+        step_event.set()
+        calls = []
+        state = {}
+        lock = threading.Lock()
+
+        self.assertTrue(script.run_auto_stage(
+            1,
+            14,
+            "测试阶段",
+            lambda: calls.append("action") or True,
+            abort_event,
+            state,
+            lock,
+            manual_step=True,
+            step_event=step_event,
+            step_key="g",
+            sleep_fn=lambda _seconds: None,
+        ))
+
+        self.assertEqual(["action"], calls)
+        self.assertFalse(step_event.is_set())
+        self.assertEqual("DONE", state["status"])
 
     def test_preview_frame_draws_marker_overlay(self):
         frame = np.zeros((120, 160, 3), dtype=np.uint8)
@@ -102,8 +170,15 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
 
         vis = script.make_preview_frame(frame, detections, stage_state, 2, 0)
 
-        self.assertEqual(frame.shape, vis.shape)
+        self.assertGreaterEqual(vis.shape[1], 960)
+        self.assertGreaterEqual(vis.shape[0], 720)
         self.assertGreater(int(vis.sum()), 0)
+
+    def test_preview_text_uses_ascii_labels_to_avoid_opencv_garbled_chinese(self):
+        text = script.preview_stage_name("关闭磁吸并归枪退出(保持按1距离)")
+
+        self.assertTrue(text.isascii())
+        self.assertEqual("Release magnet and return retract", text)
 
     def test_pick_stable_alignment_context_uses_middle_error_when_spread_is_small(self):
         contexts = [
@@ -323,10 +398,87 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
             abort_event,
             timeout_s=1.0,
             poll_interval_s=0.1,
+            initial_wait_s=0.0,
             sleep_fn=sleeps.append,
         ))
         self.assertEqual([1, 2, 3, 4, 5, 6], robot.joints)
         self.assertEqual([0.1], sleeps)
+
+    def test_execute_joint_move_waits_initial_delay_before_reading_done_flag(self):
+        abort_event = threading.Event()
+        calls = []
+
+        class _Robot:
+            def arm_move_joint(self, joints):
+                calls.append(("move", list(joints)))
+                return True
+
+            def get_status(self):
+                calls.append(("status",))
+                return 0
+
+        self.assertTrue(script.execute_joint_move_and_wait(
+            _Robot(),
+            [1, 2, 3, 4, 5, 6],
+            "归枪预备关节点",
+            abort_event,
+            timeout_s=1.0,
+            poll_interval_s=0.1,
+            initial_wait_s=8.0,
+            sleep_fn=lambda seconds: calls.append(("sleep", seconds)),
+        ))
+
+        self.assertEqual(("move", [1, 2, 3, 4, 5, 6]), calls[0])
+        self.assertEqual(("sleep", 8.0), calls[1])
+        self.assertEqual(("status",), calls[2])
+
+    def test_return_release_and_retract_disconnects_magnet_before_z_retract(self):
+        calls = []
+
+        def set_magnet(enabled):
+            calls.append(("magnet", enabled))
+            return True
+
+        def retract():
+            calls.append(("retract",))
+            return True
+
+        self.assertTrue(script.run_return_release_and_retract(set_magnet, retract))
+        self.assertEqual([("magnet", False), ("retract",)], calls)
+
+    def test_execute_move_and_wait_motion_done_uses_move_linear_not_tcp_wait(self):
+        abort_event = threading.Event()
+        calls = []
+
+        class _Robot:
+            def __init__(self):
+                self.statuses = [0]
+
+            def move_linear(self, cart):
+                calls.append(("move_linear", cart.x, cart.y, cart.z))
+                return 0
+
+            def move_and_wait(self, _cart, timeout=30.0):
+                calls.append(("move_and_wait", timeout))
+                return False
+
+            def get_status(self):
+                calls.append(("status",))
+                return self.statuses.pop(0)
+
+        self.assertTrue(script.execute_move_and_wait_motion_done(
+            _Robot(),
+            [1, 2, 3, 4, 5, 6],
+            abort_event,
+            initial_wait_s=8.0,
+            done_timeout_s=1.0,
+            sleep_fn=lambda seconds: calls.append(("sleep", seconds)),
+        ))
+
+        self.assertEqual(("move_linear", 1, 2, 3), calls[0])
+        self.assertEqual(("sleep", 8.0), calls[1])
+        self.assertEqual(("status",), calls[2])
+        self.assertNotIn(("move_and_wait", 30.0), calls)
 
     def test_wait_force_motion_done_waits_fixed_delay_before_done_flag(self):
         abort_event = threading.Event()
