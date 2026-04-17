@@ -57,10 +57,12 @@ logger = logging.getLogger(__name__)
 cv2.setNumThreads(1)
 cv2.setUseOptimized(True)
 
-DEFAULT_MAX_TRANS_MM = 370.0
+DEFAULT_MAX_TRANS_MM = 450.0
 DEFAULT_MAX_ROT_DEG = 35.0
 DEFAULT_SPEED = 4
 MOVE_TIMEOUT = 30.0
+DEFAULT_JOINT_TOLERANCE_DEG = 0.5
+DEFAULT_RETURN_JOINT_SAFETY_WAIT_S = 1.0
 INSERT_TOOL_ID = 2
 BASE_TOOL_ID = 0
 
@@ -247,32 +249,47 @@ def execute_joint_move_and_wait(
     abort_event,
     timeout_s=30.0,
     poll_interval_s=0.1,
-    initial_wait_s=8.0,
+    tolerance_deg=DEFAULT_JOINT_TOLERANCE_DEG,
+    safety_wait_s=DEFAULT_RETURN_JOINT_SAFETY_WAIT_S,
     sleep_fn=time.sleep,
 ):
     move_joint = getattr(robot, 'arm_move_joint', None)
     if not callable(move_joint):
         raise RuntimeError("当前机械臂驱动不支持 arm_move_joint，无法执行归枪关节运动")
 
-    ret = move_joint(joints)
+    if safety_wait_s > 0:
+        logger.info("%s执行前安全等待 %.2fs", label, safety_wait_s)
+        sleep_with_abort(
+            float(safety_wait_s),
+            abort_event,
+            interval_s=poll_interval_s,
+            sleep_fn=sleep_fn,
+        )
+
+    try:
+        ret = move_joint(
+            joints,
+            wait=True,
+            timeout_s=timeout_s,
+            tolerance_deg=tolerance_deg,
+            poll_interval_s=poll_interval_s,
+        )
+    except TypeError as exc:
+        raise RuntimeError(
+            "当前机械臂驱动 arm_move_joint 不支持阻塞等待参数，"
+            "请使用已实现阻塞关节运动的 KEBA 驱动"
+        ) from exc
     if ret is False:
         raise RuntimeError(f"{label}失败")
 
-    if initial_wait_s > 0:
-        logger.info("%s指令已下发，先等待 %.2fs 再确认关节运动到位...", label, initial_wait_s)
-        sleep_fn(float(initial_wait_s))
-        check_abort(abort_event, f"等待 {label}固定延时")
-    else:
-        logger.info("%s指令已下发，等待关节运动到位...", label)
-
-    wait_keba_motion_done(
-        robot,
-        abort_event,
-        timeout_s=timeout_s,
-        poll_interval_s=poll_interval_s,
-        sleep_fn=sleep_fn,
-        context=f"{label}到位标志位",
-    )
+    if safety_wait_s > 0:
+        logger.info("%s到位后安全等待 %.2fs", label, safety_wait_s)
+        sleep_with_abort(
+            float(safety_wait_s),
+            abort_event,
+            interval_s=poll_interval_s,
+            sleep_fn=sleep_fn,
+        )
     return True
 
 
@@ -282,34 +299,19 @@ def run_return_release_and_retract(set_magnet_fn, retract_fn):
     return bool(retract_fn())
 
 
-def wait_force_motion_done(
-    robot,
+def wait_force_safety_delay(
     abort_event,
-    fixed_wait_s,
-    done_timeout_s,
+    wait_s,
     label,
-    done_context,
     poll_interval_s=0.1,
     sleep_fn=time.sleep,
-    fixed_wait_fn=None,
 ):
-    logger.info("%s固定等待 %.2fs", label, fixed_wait_s)
-    if fixed_wait_fn is None:
-        sleep_with_abort(float(fixed_wait_s), abort_event, interval_s=poll_interval_s)
-    else:
-        fixed_wait_fn(float(fixed_wait_s), abort_event)
-    logger.info(
-        "固定等待完成，继续等待 %s（超时 %.2fs）",
-        done_context,
-        done_timeout_s,
-    )
-    wait_keba_motion_done(
-        robot,
+    logger.info("%s完成后安全等待 %.2fs", label, wait_s)
+    sleep_with_abort(
+        float(wait_s),
         abort_event,
-        timeout_s=done_timeout_s,
-        poll_interval_s=poll_interval_s,
+        interval_s=poll_interval_s,
         sleep_fn=sleep_fn,
-        context=done_context,
     )
     return True
 
@@ -598,32 +600,26 @@ def execute_move_and_wait_motion_done(
         x=step_pose_6dof[0], y=step_pose_6dof[1], z=step_pose_6dof[2],
         rx=step_pose_6dof[3], ry=step_pose_6dof[4], rz=step_pose_6dof[5],
     )
-    move_linear = getattr(robot, 'move_linear', None)
-    if not callable(move_linear):
+    move_and_wait = getattr(robot, 'move_and_wait', None)
+    if not callable(move_and_wait):
         return execute_move(robot, step_pose_6dof, timeout=done_timeout_s)
 
     logger.info("执行运动...")
-    ret = move_linear(cart)
-    if ret != 0:
-        logger.warning("运动下发失败")
+    ok = move_and_wait(cart, timeout=done_timeout_s)
+    if not ok:
+        logger.warning("运动失败或超时")
         return False
-    if initial_wait_s > 0:
-        logger.info("运动指令已下发，先等待 %.2fs 再确认 KEBA 运动完成...", initial_wait_s)
-        sleep_fn(float(initial_wait_s))
-        check_abort(abort_event, "等待 KEBA 运动固定延时")
-    wait_keba_motion_done(
-        robot,
-        abort_event,
-        timeout_s=done_timeout_s,
-        poll_interval_s=poll_interval_s,
-        sleep_fn=sleep_fn,
-        context="KEBA 运动完成标志位",
-    )
     logger.info("运动完成")
     return True
 
 
-def execute_keba_force_mode(robot, mode, displace_target=0):
+def execute_keba_force_mode(
+    robot,
+    mode,
+    displace_target=0,
+    timeout_s=30.0,
+    poll_interval_s=0.1,
+):
     """执行 KEBA mode_1/mode_3 力控动作。"""
     move_force = getattr(robot, 'move_force', None)
     if not callable(move_force):
@@ -631,7 +627,14 @@ def execute_keba_force_mode(robot, mode, displace_target=0):
         return False
 
     logger.info("执行 KEBA 力控模式%d...", int(mode))
-    ok = move_force(int(mode), displace_target=int(displace_target))
+    try:
+        ok = move_force(
+            int(mode),
+            displace_target=int(displace_target),
+            wait=False,
+        )
+    except TypeError:
+        ok = move_force(int(mode), displace_target=int(displace_target))
     if ok:
         logger.info("KEBA 力控模式%d已下发", int(mode))
     else:
@@ -702,15 +705,21 @@ def parse_args(argv=None):
     parser.add_argument('--align-stable-spread-mm', type=float, default=0.5,
                         help='稳定窗口内 ArUco 平移误差最大波动 mm（默认 0.5）')
     parser.add_argument('--force-insert-wait-s', type=float, default=6.0,
-                        help='力控插入后等待再拔出的秒数（默认 6.0）')
+                        help='力控插入完成后安全等待再拔出的秒数（默认 6.0）')
     parser.add_argument('--force-insert-done-timeout-s', type=float, default=30.0,
                         help='固定等待后继续等待 KEBA 插枪完成标志位的超时秒数（默认 30.0）')
-    parser.add_argument('--force-retract-wait-s', type=float, default=6.0,
-                        help='力控拔出后等待再归枪的秒数（默认 6.0）')
+    parser.add_argument('--force-retract-wait-s', type=float, default=2.0,
+                        help='力控拔出完成后安全等待再归枪的秒数（默认 2.0）')
     parser.add_argument('--force-retract-done-timeout-s', type=float, default=30.0,
                         help='固定等待后继续等待 KEBA 拔枪完成标志位的超时秒数（默认 30.0）')
     parser.add_argument('--return-joint-initial-wait-s', type=float, default=8.0,
-                        help='归枪关节运动下发后，读取到位标志前的固定等待秒数（默认 8.0）')
+                        help=argparse.SUPPRESS)
+    parser.add_argument('--return-joint-safety-wait-s', type=float,
+                        default=DEFAULT_RETURN_JOINT_SAFETY_WAIT_S,
+                        help=f'归枪关节运动前后安全等待秒数（默认 {DEFAULT_RETURN_JOINT_SAFETY_WAIT_S}）')
+    parser.add_argument('--return-joint-tolerance-deg', type=float,
+                        default=DEFAULT_JOINT_TOLERANCE_DEG,
+                        help=f'归枪关节运动到位容差，单位 deg（默认 {DEFAULT_JOINT_TOLERANCE_DEG}）')
     parser.add_argument('--manual-step', action='store_true',
                         help='调试模式：每按一次单步键才执行下一个自动流程阶段')
     parser.add_argument('--step-key', type=str, default='g',
@@ -1144,7 +1153,8 @@ def main():
             abort_event,
             timeout_s=auto_cfg.move_timeout_s,
             poll_interval_s=0.1,
-            initial_wait_s=args.return_joint_initial_wait_s,
+            tolerance_deg=args.return_joint_tolerance_deg,
+            safety_wait_s=args.return_joint_safety_wait_s,
         )
 
     def _auto_force_insert():
@@ -1152,22 +1162,24 @@ def main():
         if args.no_robot:
             logger.info("[DRY RUN] 不执行 KEBA 力控插入")
             return True
-        if not execute_keba_force_mode(robot, 1):
+        if not execute_keba_force_mode(
+            robot,
+            1,
+            timeout_s=args.force_insert_done_timeout_s,
+            poll_interval_s=0.1,
+        ):
             raise RuntimeError("4.1 力控插入下发失败")
         return True
 
-    def _auto_force_insert_wait_done():
-        check_abort(abort_event, "力控插入等待完成")
+    def _auto_force_insert_safety_wait():
+        check_abort(abort_event, "力控插入完成后安全等待")
         if args.no_robot:
-            logger.info("[DRY RUN] 不等待 KEBA 力控插入完成")
+            logger.info("[DRY RUN] 不执行 KEBA 力控插入完成后安全等待")
             return True
-        return wait_force_motion_done(
-            robot,
+        return wait_force_safety_delay(
             abort_event,
-            fixed_wait_s=args.force_insert_wait_s,
-            done_timeout_s=args.force_insert_done_timeout_s,
+            wait_s=args.force_insert_wait_s,
             label="力控插入",
-            done_context="KEBA 插枪完成标志位",
             poll_interval_s=0.1,
         )
 
@@ -1177,15 +1189,17 @@ def main():
             logger.info("[DRY RUN] 不执行 KEBA 力控拔出")
             return True
         if not execute_keba_force_mode(
-            robot, 3, displace_target=args.force_retract_target):
-            raise RuntimeError("4.3 力控拔出下发失败")
-        return wait_force_motion_done(
             robot,
+            3,
+            displace_target=args.force_retract_target,
+            timeout_s=args.force_retract_done_timeout_s,
+            poll_interval_s=0.1,
+        ):
+            raise RuntimeError("4.3 力控拔出下发失败")
+        return wait_force_safety_delay(
             abort_event,
-            fixed_wait_s=args.force_retract_wait_s,
-            done_timeout_s=args.force_retract_done_timeout_s,
+            wait_s=args.force_retract_wait_s,
             label="力控拔出",
-            done_context="KEBA 拔枪完成标志位",
             poll_interval_s=0.1,
         )
 
@@ -1236,8 +1250,8 @@ def main():
                lambda: _auto_tool_z_move(auto_cfg.charge_insert_mm, "3.2 插枪普通插入"))
         _stage(9, total, "力控插入",
                _auto_force_insert)
-        _stage(10, total, f"力控插入等待并确认完成 {args.force_insert_wait_s:.2f}s",
-               _auto_force_insert_wait_done)
+        _stage(10, total, f"力控插入完成后安全等待 {args.force_insert_wait_s:.2f}s",
+               _auto_force_insert_safety_wait)
         _stage(11, total, "力控拔出",
                _auto_force_retract)
         _stage(12, total, "归枪预备关节点",

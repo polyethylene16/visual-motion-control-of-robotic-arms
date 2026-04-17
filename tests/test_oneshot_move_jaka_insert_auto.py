@@ -2,6 +2,7 @@ import os
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 import numpy as np
 import yaml
@@ -15,11 +16,11 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
             "config/auto_charge.yaml", fallback_take_retract_mm=300.0)
 
         self.assertEqual(
-            [7.706, -67.135, 84.520, 141.119, 85.270, -90.092],
+            [6.938, -67.507, 83.516, 140.491, 86.041, -90.24],
             cfg.return_pre_joint,
         )
         self.assertEqual(
-            [7.029, -77.154, 60.712, 127.340, 85.936, -90.216],
+            [6.364, -77.978, 58.77, 126.224, 86.605, -90.345],
             cfg.return_final_joint,
         )
 
@@ -36,6 +37,9 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
 
         self.assertEqual(9.5, args.insert_cm_insert)
         self.assertEqual(35.2, args.insert_cm_take)
+        self.assertEqual(6.0, args.force_insert_wait_s)
+        self.assertEqual(2.0, args.force_retract_wait_s)
+        self.assertEqual(1.0, args.return_joint_safety_wait_s)
 
     def test_parse_args_accepts_auto_flow_options(self):
         args = script.parse_args([
@@ -373,64 +377,73 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
         ))
         self.assertEqual([0.1], sleeps)
 
-    def test_execute_joint_move_waits_for_motion_done_before_returning(self):
-        abort_event = threading.Event()
-
-        class _Robot:
-            def __init__(self):
-                self.joints = None
-                self.statuses = [1, 0]
-
-            def arm_move_joint(self, joints):
-                self.joints = list(joints)
-                return True
-
-            def get_status(self):
-                return self.statuses.pop(0)
-
-        sleeps = []
-        robot = _Robot()
-
-        self.assertTrue(script.execute_joint_move_and_wait(
-            robot,
-            [1, 2, 3, 4, 5, 6],
-            "归枪最终关节点",
-            abort_event,
-            timeout_s=1.0,
-            poll_interval_s=0.1,
-            initial_wait_s=0.0,
-            sleep_fn=sleeps.append,
-        ))
-        self.assertEqual([1, 2, 3, 4, 5, 6], robot.joints)
-        self.assertEqual([0.1], sleeps)
-
-    def test_execute_joint_move_waits_initial_delay_before_reading_done_flag(self):
+    def test_execute_joint_move_uses_driver_blocking_joint_move(self):
         abort_event = threading.Event()
         calls = []
 
         class _Robot:
-            def arm_move_joint(self, joints):
-                calls.append(("move", list(joints)))
+            def arm_move_joint(self, joints, **kwargs):
+                calls.append(("move", list(joints), kwargs))
                 return True
-
-            def get_status(self):
-                calls.append(("status",))
-                return 0
 
         self.assertTrue(script.execute_joint_move_and_wait(
             _Robot(),
             [1, 2, 3, 4, 5, 6],
             "归枪预备关节点",
             abort_event,
-            timeout_s=1.0,
-            poll_interval_s=0.1,
-            initial_wait_s=8.0,
+            timeout_s=2.0,
+            poll_interval_s=0.2,
+            tolerance_deg=0.05,
+            safety_wait_s=0.0,
             sleep_fn=lambda seconds: calls.append(("sleep", seconds)),
         ))
 
-        self.assertEqual(("move", [1, 2, 3, 4, 5, 6]), calls[0])
-        self.assertEqual(("sleep", 8.0), calls[1])
-        self.assertEqual(("status",), calls[2])
+        self.assertEqual("move", calls[0][0])
+        self.assertEqual([1, 2, 3, 4, 5, 6], calls[0][1])
+        self.assertEqual(
+            {
+                "wait": True,
+                "timeout_s": 2.0,
+                "tolerance_deg": 0.05,
+                "poll_interval_s": 0.2,
+            },
+            calls[0][2],
+        )
+        self.assertEqual(1, len(calls))
+
+    def test_execute_joint_move_sleeps_before_and_after_blocking_driver_move(self):
+        abort_event = threading.Event()
+        calls = []
+
+        class _Robot:
+            def arm_move_joint(self, joints, **kwargs):
+                calls.append(("move", list(joints)))
+                return True
+
+        def fake_safety_wait(duration, _abort_event, interval_s=0.1, sleep_fn=None):
+            calls.append(("wait", duration, interval_s))
+
+        with mock.patch.object(script, "sleep_with_abort", side_effect=fake_safety_wait):
+            self.assertTrue(script.execute_joint_move_and_wait(
+                _Robot(),
+                [1, 2, 3, 4, 5, 6],
+                "归枪预备关节点",
+                abort_event,
+                timeout_s=1.0,
+                poll_interval_s=0.1,
+                tolerance_deg=0.05,
+                safety_wait_s=0.2,
+                sleep_fn=lambda seconds: calls.append(("sleep", seconds)),
+            ))
+
+        self.assertEqual(
+            [
+                ("wait", 0.2, 0.1),
+                ("move", [1, 2, 3, 4, 5, 6]),
+                ("wait", 0.2, 0.1),
+            ],
+            calls,
+        )
 
     def test_return_release_and_retract_disconnects_magnet_before_z_retract(self):
         calls = []
@@ -446,25 +459,22 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
         self.assertTrue(script.run_return_release_and_retract(set_magnet, retract))
         self.assertEqual([("magnet", False), ("retract",)], calls)
 
-    def test_execute_move_and_wait_motion_done_uses_move_linear_not_tcp_wait(self):
+    def test_execute_move_and_wait_motion_done_uses_move_and_wait(self):
         abort_event = threading.Event()
         calls = []
 
         class _Robot:
-            def __init__(self):
-                self.statuses = [0]
-
             def move_linear(self, cart):
                 calls.append(("move_linear", cart.x, cart.y, cart.z))
                 return 0
 
             def move_and_wait(self, _cart, timeout=30.0):
                 calls.append(("move_and_wait", timeout))
-                return False
+                return True
 
             def get_status(self):
                 calls.append(("status",))
-                return self.statuses.pop(0)
+                return 0
 
         self.assertTrue(script.execute_move_and_wait_motion_done(
             _Robot(),
@@ -475,36 +485,49 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
             sleep_fn=lambda seconds: calls.append(("sleep", seconds)),
         ))
 
-        self.assertEqual(("move_linear", 1, 2, 3), calls[0])
-        self.assertEqual(("sleep", 8.0), calls[1])
-        self.assertEqual(("status",), calls[2])
-        self.assertNotIn(("move_and_wait", 30.0), calls)
+        self.assertEqual([("move_and_wait", 1.0)], calls)
+        self.assertNotIn(("move_linear", 1, 2, 3), calls)
 
-    def test_wait_force_motion_done_waits_fixed_delay_before_done_flag(self):
+    def test_wait_force_safety_delay_waits_after_force_completion(self):
         abort_event = threading.Event()
+        calls = []
+
+        def fake_sleep_with_abort(duration, passed_abort_event, interval_s=0.1, sleep_fn=None):
+            calls.append((duration, passed_abort_event, interval_s))
+
+        with mock.patch.object(script, "sleep_with_abort", side_effect=fake_sleep_with_abort):
+            self.assertTrue(script.wait_force_safety_delay(
+                abort_event,
+                wait_s=6.0,
+                label="力控插入",
+                poll_interval_s=0.2,
+            ))
+        self.assertEqual([(6.0, abort_event, 0.2)], calls)
+
+    def test_execute_keba_force_mode_only_sends_force_mode_without_done_poll(self):
+        calls = []
 
         class _Robot:
-            def __init__(self):
-                self.statuses = [1, 0]
+            def move_force(self, mode, **kwargs):
+                calls.append((mode, kwargs))
+                return True
 
-            def get_status(self):
-                return self.statuses.pop(0)
-
-        sleeps = []
-        fixed_waits = []
-
-        self.assertTrue(script.wait_force_motion_done(
+        self.assertTrue(script.execute_keba_force_mode(
             _Robot(),
-            abort_event,
-            fixed_wait_s=6.0,
-            done_timeout_s=1.0,
-            label="力控插入",
-            done_context="KEBA 插枪完成标志位",
-            sleep_fn=sleeps.append,
-            fixed_wait_fn=lambda seconds, _abort_event: fixed_waits.append(seconds),
+            3,
+            displace_target=70,
+            timeout_s=2.0,
+            poll_interval_s=0.2,
         ))
-        self.assertEqual([6.0], fixed_waits)
-        self.assertEqual([0.1], sleeps)
+        self.assertEqual([
+            (
+                3,
+                {
+                    "displace_target": 70,
+                    "wait": False,
+                },
+            )
+        ], calls)
 
     def test_abort_key_handler_sets_event_for_q_and_escape(self):
         abort_event = threading.Event()

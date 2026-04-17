@@ -74,6 +74,12 @@ BASE_TOOL_ID = 0
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
 _FONT_SCALE = 0.5
 _FONT_THICK = 1
+PROMPT_TEXT_COLOR = (255, 255, 255)
+
+MARKER_DISPLAY_NAMES = {
+    "插枪": "Insert",
+    "取枪": "Take",
+}
 
 
 def aruco_to_matrix(data: dict) -> np.ndarray:
@@ -101,7 +107,12 @@ def compute_pose_error_in_frame(T_g2b_cur, T_g2b_ref):
 
 
 def put_text(img, text, y, color=(200, 200, 200)):
+    cv2.putText(img, text, (20, y), _FONT, _FONT_SCALE, (0, 0, 0), _FONT_THICK + 2)
     cv2.putText(img, text, (20, y), _FONT, _FONT_SCALE, color, _FONT_THICK)
+
+
+def marker_display_name(marker_type):
+    return MARKER_DISPLAY_NAMES.get(marker_type, "Unknown")
 
 
 def tcp_pose_to_mm(tcp_pose, robot_cfg):
@@ -195,10 +206,16 @@ def parse_args(argv=None):
                         help=f'最大允许旋转 deg（默认 {DEFAULT_MAX_ROT_DEG}）')
     parser.add_argument('--speed', type=int, default=DEFAULT_SPEED,
                         help=f'运动速度 %%（默认 {DEFAULT_SPEED}）')
-    parser.add_argument('--insert-cm-insert', type=float, default=14.5,
+    parser.add_argument('--insert-cm-insert', type=float, default=9.5,
                         help='按 i 时沿 2 号工具坐标系 z 轴前进距离（插枪，cm）')
-    parser.add_argument('--insert-cm-take', type=float, default=35.6,
+    parser.add_argument('--insert-cm-take', type=float, default=35.2,
                         help='按 i 时沿 2 号工具坐标系 z 轴前进距离（取枪，cm）')
+    parser.add_argument('--out-mm', type=float, default=35,
+                        help='按 i 时沿 2 号工具坐标系 z 轴前进距离（取枪，cm）')
+    parser.add_argument('--return-gun-up', type=float, default=0.3,
+                        help='按 i 时沿 2 号工具坐标系 z 轴前进距离（抬枪，cm）')
+    parser.add_argument('--return-gun-left', type=float, default=0.2,
+                        help='按 i 时沿 2 号工具坐标系 z 轴前进距离（抬枪，cm）')
     parser.add_argument('--move-timeout', type=float, default=MOVE_TIMEOUT,
                         help=f'普通运动等待超时秒数（默认 {MOVE_TIMEOUT}）')
     parser.add_argument('--force-retract-target', type=int, default=70,
@@ -219,9 +236,17 @@ def main():
     # 初始化两种插入距离（转换为mm）
     insert_mm_insert = args.insert_cm_insert * 10.0
     insert_mm_take = args.insert_cm_take * 10.0
+    return_gun_up = args.return_gun_up * 10
+    return_gun_left = args.return_gun_left * 10
+
+    out_mm = args.out_mm * 10
 
     # 磁吸状态
     magnet_state = False
+
+    return_gun_pose = None # 初始归枪位置
+    test_pose = None # 归枪抬起位置
+    return_gun_cur_pose = None # 归枪抬起后插入前位置
 
     cfg = get_config()
     marker_cfg = cfg.get_marker()
@@ -398,10 +423,11 @@ def main():
 
             # 显示当前检测到的marker类型
             if current_marker_id is None:
-                put_text(vis, f"未检测到插枪(ID{insert_marker_id})/取枪(ID{takegun_marker_id}) Marker", y, (0, 0, 255))
+                put_text(vis, f"Insert ID{insert_marker_id} / Take ID{takegun_marker_id} Marker not detected", y, (0, 0, 255))
                 y += 40
             else:
-                put_text(vis, f"当前检测到: {current_marker_type} (ID{current_marker_id})", y, (0, 255, 0))
+                current_marker_label = marker_display_name(current_marker_type)
+                put_text(vis, f"Detected: {current_marker_label} (ID{current_marker_id})", y, (0, 255, 0))
                 y += 40
 
             # 选择对应的参考位姿
@@ -449,33 +475,35 @@ def main():
                     err_color = (0, 200, 255)
                 else:
                     err_color = (0, 0, 255)
-                put_text(vis, f"{current_marker_type} ArUco Error: {aruco_trans_norm:.2f} mm  {aruco_rot_err:.2f} deg", y, err_color)
+                current_marker_label = marker_display_name(current_marker_type)
+                put_text(vis, f"{current_marker_label} ArUco Error: {aruco_trans_norm:.2f} mm  {aruco_rot_err:.2f} deg", y, err_color)
                 y += 30
                 put_text(vis, f"  dX={aruco_trans_xyz[0]:+.2f}  dY={aruco_trans_xyz[1]:+.2f}  dZ={aruco_trans_xyz[2]:+.2f} mm",
                          y, err_color)
                 y += 28
 
                 if target_pose is not None:
-                    put_text(vis, f"{current_marker_type} Base Target(0): X={target_pose[0]:.1f} Y={target_pose[1]:.1f} Z={target_pose[2]:.1f}",
+                    put_text(vis, f"{current_marker_label} Base Target(0): X={target_pose[0]:.1f} Y={target_pose[1]:.1f} Z={target_pose[2]:.1f}",
                              y, (255, 200, 0))
                     y += 28
                     put_text(vis, f"                Rx={target_pose[3]:.2f} Ry={target_pose[4]:.2f} Rz={target_pose[5]:.2f}",
                              y, (255, 200, 0))
                     y += 30
             elif current_marker_id is not None:
-                put_text(vis, f"Press r at {current_marker_type} ref position to set reference", y, (0, 165, 255))
+                current_marker_label = marker_display_name(current_marker_type)
+                put_text(vis, f"Press r at {current_marker_label} ref position to set reference", y, PROMPT_TEXT_COLOR)
                 y += 30
 
             # 显示插入距离信息
             if current_marker_type == "插枪" and args.insert_cm_insert <= 0:
-                put_text(vis, "Set --insert-cm-insert > 0 to enable insert action", y, (0, 165, 255))
+                put_text(vis, "Set --insert-cm-insert > 0 to enable insert action", y, PROMPT_TEXT_COLOR)
                 y += 28
             elif current_marker_type == "取枪" and args.insert_cm_take <= 0:
-                put_text(vis, "Set --insert-cm-take > 0 to enable insert action", y, (0, 165, 255))
+                put_text(vis, "Set --insert-cm-take > 0 to enable insert action", y, PROMPT_TEXT_COLOR)
                 y += 28
             elif current_marker_type is not None:
                 insert_cm = args.insert_cm_insert if current_marker_type == "插枪" else args.insert_cm_take
-                put_text(vis, f"Press i to move from current coord sys 2 TCP (距离: {insert_cm}cm)", y, (150, 255, 255))
+                put_text(vis, f"Press i to move from current coord sys 2 TCP ({insert_cm} cm)", y, PROMPT_TEXT_COLOR)
                 y += 28
 
             if moving:
@@ -483,7 +511,7 @@ def main():
                 y += 30
 
             robot_str = "Robot:ON" if robot_connected else ("Robot:OFF(dry)" if args.no_robot else "Robot:OFF")
-            ref_str = f"Ref:插枪{'SET' if ref_set_insert else 'NONE'} 取枪{'SET' if ref_set_takegun else 'NONE'}"
+            ref_str = f"Ref:Insert{'SET' if ref_set_insert else 'NONE'} Take{'SET' if ref_set_takegun else 'NONE'}"
             status = f"ONESHOT+INSERT | {ref_str} | {robot_str} | r=Ref m=Move b=Back i=Insert f=ForceIn o=ForceOut q=Quit"
             put_text(vis, status, h_disp - 15, (140, 140, 140))
 
@@ -743,7 +771,7 @@ def main():
                     logger.warning("无法读取当前 2 号工具坐标系 TCP")
                     continue
 
-                insert_pose = offset_pose_along_tool_axis(current_tool_pose, float(-insert_mm_take), axis='z')
+                insert_pose = offset_pose_along_tool_axis(current_tool_pose, float(-insert_mm_take), axis='z') # 注意符号
                 safe, reason = check_oneshot_safety(abs(insert_mm_take), 0.0, args.max_trans, args.max_rot)
                 if not safe:
                     logger.warning(reason)
@@ -809,7 +837,8 @@ def main():
                     logger.warning("运动中，请等待完成")
                     continue
                 
-                first_pose = [204.212,-589.381,152.467,119.7744,-79.4711,-29.0479]
+                first_pose = [305.510,-467.418,214.217,162.5176,-66.2000,-80.3214]
+                # first_pose = [-403.7447430954047, -16.869922040947117, 31.830182937853067, -102.25921115206256, 49.67026756967543, 52.61107046443207]
 
                 if args.no_robot:
                     logger.info("[DRY RUN] 不执行回 插枪 点位运动")
@@ -852,7 +881,10 @@ def main():
                     logger.warning("机械臂未连接，无法读取当前 2 号工具坐标系 TCP")
                     continue
 
-                insert_pose = offset_pose_along_tool_axis(return_gun_pose, float(insert_mm_take), axis='z')
+                return_gun_cur_pose = get_tcp_pose_in_tool_mm(
+                        robot, robot_cfg, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)")
+
+                insert_pose = offset_pose_along_tool_axis(return_gun_cur_pose, float(insert_mm_take - 50), axis='z')
                 safe, reason = check_oneshot_safety(abs(insert_mm_take), 0.0, args.max_trans, args.max_rot)
                 if not safe:
                     logger.warning(reason)
@@ -861,7 +893,7 @@ def main():
                 logger.info(f"取枪拔出动作(坐标系2): 基于当前实时 TCP，沿工具 z 轴前进 %.2f cm (%.2f mm)",
                             insert_mm_take, insert_mm_take)
                 logger.info("  坐标系2当前 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
-                            *return_gun_pose)
+                            *return_gun_cur_pose)
                 logger.info("  坐标系2目标 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
                             *insert_pose)
 
@@ -884,6 +916,58 @@ def main():
                                     *tcp_after_insert)
 
                     ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(法兰)")
+            elif key == ord('0'):
+                # 取枪后拔出
+                if moving:
+                    logger.warning("运动中，请等待完成")
+                    continue
+                if not robot_connected:
+                    logger.warning("机械臂未连接，无法读取当前 2 号工具坐标系 TCP")
+                    continue
+
+                current_tool_pose = get_tcp_pose_in_tool_mm(
+                    robot, robot_cfg, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)")
+                if current_tool_pose is None:
+                    logger.warning("无法读取当前 2 号工具坐标系 TCP")
+                    continue
+
+                insert_pose = offset_pose_along_tool_axis(current_tool_pose, float(-out_mm), axis='z') # 注意符号
+                safe, reason = check_oneshot_safety(abs(out_mm), 0.0, args.max_trans, args.max_rot)
+                if not safe:
+                    logger.warning(reason)
+                    continue
+
+                logger.info(f"取枪拔出动作(坐标系2): 基于当前实时 TCP，沿工具 z 轴前进 %.2f cm (%.2f mm)",
+                            out_mm, out_mm)
+                logger.info("  坐标系2当前 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                            *current_tool_pose)
+                logger.info("  坐标系2目标 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                            *insert_pose)
+
+                if args.no_robot:
+                    logger.info(f"[DRY RUN] 不执行取枪拔出运动")
+                else:
+                    if not ensure_tool_id(robot, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)"):
+                        continue
+                    moving = True
+                    ok = execute_move(robot, insert_pose, timeout=args.move_timeout)
+                    moving = False
+
+                    try:
+                        tcp_after_insert = get_robot_tcp_pose_mm(robot, robot_cfg)
+                    except Exception:
+                        tcp_after_insert = None
+
+                    if tcp_after_insert is not None:
+                        logger.info(f"拔出后坐标系2 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                                    *tcp_after_insert)
+
+                    ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(法兰)")
+
+            elif key == ord('6'):
+                robot.arm_move_joint([6.938, -67.507, 83.516, 140.491, 86.041, -90.24])
+            elif key == ord('7'):
+                robot.arm_move_joint([6.364, -77.978, 58.77, 126.224, 86.605, -90.345])
 
     finally:
         stop_event.set()

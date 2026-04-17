@@ -19,6 +19,7 @@ import os
 import struct
 import threading
 import time
+from types import SimpleNamespace
 from typing import List, Optional, Tuple
 
 from pymodbus.client import ModbusTcpClient
@@ -27,7 +28,6 @@ from pymodbus.exceptions import ModbusException
 from robovision.robot.base import RobotBase
 
 logger = logging.getLogger(__name__)
-
 
 class JointPose:
     """关节角数据，单位：度。"""
@@ -116,6 +116,7 @@ class KebaRobot(RobotBase):
     REG_POWERON_READ = 4
     ARRIVAL_TRANS_TOL_M = 0.002
     ARRIVAL_ROT_TOL_DEG = 1.0
+    ARRIVAL_JOINT_TOL_DEG = 0.5
     POWER_ON_SETTLE_SEC = 0.3
 
     def __init__(
@@ -512,20 +513,103 @@ class KebaRobot(RobotBase):
             float(pose.yaw),
         )
 
-    def move_linear(self, target) -> int:
-        """非阻塞直线运动，target 使用脚本约定的 mm/deg。"""
+    def get_joint_position(self) -> Optional[List[float]]:
+        """读取控制器当前 6 轴关节角，单位：度。"""
+        joint = self._read_joint_pose()
+        if joint is None:
+            return None
+        return joint.to_list()
+
+    @classmethod
+    def _joint_max_error(cls, current: JointPose, target: JointPose) -> float:
+        return max(
+            abs(float(a) - float(b))
+            for a, b in zip(current.to_list(), target.to_list())
+        )
+
+    def _wait_joint_reached(
+        self,
+        target: JointPose,
+        timeout_s: float = 30.0,
+        tolerance_deg: float = ARRIVAL_JOINT_TOL_DEG,
+        poll_interval_s: float = 0.1,
+    ) -> bool:
+        deadline = time.time() + max(0.0, float(timeout_s))
+        last_error = None
+        last_log = 0.0
+        target_values = target.to_list()
+        logger.info(
+            "KEBA 等待关节到位: target=%s timeout=%.2fs tolerance=%.3f°",
+            [round(v, 3) for v in target_values],
+            float(timeout_s),
+            float(tolerance_deg),
+        )
+        while True:
+            current = self._read_joint_pose()
+            if current is not None:
+                last_error = self._joint_max_error(current, target)
+                now = time.time()
+                if now - last_log >= 2.0:
+                    current_values = current.to_list()
+                    deltas = [
+                        round(abs(float(current_values[i]) - float(target_values[i])), 3)
+                        for i in range(6)
+                    ]
+                    logger.info(
+                        "KEBA 等待关节到位中: current=%s delta=%s max=%.3f°",
+                        [round(v, 3) for v in current_values],
+                        deltas,
+                        last_error,
+                    )
+                    last_log = now
+                if last_error <= float(tolerance_deg):
+                    logger.info("KEBA 关节运动到位，最大误差 %.3f°", last_error)
+                    return True
+            if time.time() >= deadline:
+                if current is None:
+                    detail = "当前关节角不可读"
+                else:
+                    current_values = current.to_list()
+                    detail = (
+                        f"current={[round(v, 3) for v in current_values]}, "
+                        f"target={[round(v, 3) for v in target_values]}, "
+                        f"最大误差 {last_error:.3f}°"
+                    )
+                logger.warning(
+                    "KEBA 等待关节运动到位超时: %s, 容差 %.3f°",
+                    detail,
+                    float(tolerance_deg),
+                )
+                return False
+            time.sleep(float(poll_interval_s))
+
+    def _ensure_powered_for_motion(self, motion_label: str) -> bool:
+        power_status = self.get_power_status()
+        logger.info("KEBA %s: power_status=%s", motion_label, power_status)
+        if power_status == 0:
+            logger.info("KEBA %s: 未上电，自动上电...", motion_label)
+            if not self.power_on():
+                logger.warning("KEBA %s: 上电失败，无法执行运动", motion_label)
+                return False
+            time.sleep(self.POWER_ON_SETTLE_SEC)
+            logger.info("KEBA %s: power_status_after_power_on=%s", motion_label, self.get_power_status())
+        return True
+
+    def move_linear(
+        self,
+        target,
+        wait: bool = True,
+        timeout_s: float = 30.0,
+        tolerance_deg: float = ARRIVAL_JOINT_TOL_DEG,
+        poll_interval_s: float = 0.1,
+    ) -> int:
+        """直线目标逆解为关节目标后运动，默认阻塞等待关节角到位。"""
         if not self._connected or self._client is None:
             logger.warning("KEBA 未连接，无法执行运动")
             return -1
 
-        # 检查电源状态，未上电则自动上电
-        power_status = self.get_power_status()
-        if power_status == 0:  # 未上电
-            logger.info("KEBA 未上电，自动上电...")
-            if not self.power_on():
-                logger.warning("KEBA 上电失败，无法执行运动")
-                return -1
-            time.sleep(self.POWER_ON_SETTLE_SEC)
+        if not self._ensure_powered_for_motion("move_linear"):
+            return -1
 
         logger.info("KEBA move_linear: 读取当前关节...")
         current_joint = self._read_joint_pose()
@@ -569,7 +653,6 @@ class KebaRobot(RobotBase):
                 self._client.write_register(self.REG_JOINTDATASENDSTATE_WRITE, 1)
                 time.sleep(0.5)
                 self._client.write_register(self.REG_JOINTDATASENDSTATE_WRITE, 0)
-                return 0
             except ModbusException as exc:
                 logger.warning("KEBA move_linear 写寄存器异常: %s", exc)
                 return -1
@@ -577,9 +660,21 @@ class KebaRobot(RobotBase):
                 logger.warning("KEBA move_linear 失败: %s", exc)
                 return -1
 
+        if not wait:
+            return 0
+        if self._wait_joint_reached(
+            controller_joint,
+            timeout_s=timeout_s,
+            tolerance_deg=tolerance_deg,
+            poll_interval_s=poll_interval_s,
+        ):
+            return 0
+        return -1
+
     def get_status(self) -> int:
         """读取运动状态，统一映射为 0=空闲/到位, 1=忙碌。"""
         if not self._connected or self._client is None:
+            logger.info("KEBA get_status: 未连接，返回 busy")
             return 1
 
         with self._lock:
@@ -596,17 +691,50 @@ class KebaRobot(RobotBase):
                 return 1
 
         if result.isError():
-            logger.debug("KEBA 读取运动状态失败: %s", result)
+            logger.info("KEBA get_status raw_result=%s is_error=True -> busy", result)
             return 1
 
         motion_done = int(result.registers[0])
-        return 0 if motion_done == 1 else 1
+        mapped = 0 if motion_done == 1 else 1
+        logger.info(
+            "KEBA get_status raw_registers=%s motion_done=%s mapped=%s",
+            list(result.registers),
+            motion_done,
+            mapped,
+        )
+        return mapped
 
-    def move_force(self, mode: int, displace_target: int = 0) -> bool:
+    def _wait_motion_done(
+        self,
+        timeout_s: float = 30.0,
+        poll_interval_s: float = 0.1,
+        label: str = "KEBA 运动",
+    ) -> bool:
+        deadline = time.time() + max(0.0, float(timeout_s))
+        while True:
+            status = self.get_status()
+            logger.info("%s等待完成标志位: status=%s", label, status)
+            if status == 0:
+                logger.info("%s完成标志位已确认", label)
+                return True
+            if time.time() >= deadline:
+                logger.warning("%s等待完成标志位超时 %.1fs", label, float(timeout_s))
+                return False
+            time.sleep(float(poll_interval_s))
+
+    def move_force(
+        self,
+        mode: int,
+        displace_target: int = 0,
+        wait: bool = True,
+        timeout_s: float = 30.0,
+        poll_interval_s: float = 0.1,
+    ) -> bool:
         """进入 KEBA 力控模式。
 
         mode=1: 力控插枪。
         mode=3: 带目标位移的力控拔枪，先写目标位移再切换 mode。
+        默认阻塞等待 REG_MOTIONDONE_READ 完成标志位。
         """
         if not self._connected or self._client is None:
             logger.warning("KEBA 未连接，无法执行力控模式")
@@ -636,7 +764,13 @@ class KebaRobot(RobotBase):
                 return False
 
         logger.info("KEBA 力控模式%d已设置", mode)
-        return True
+        if not wait:
+            return True
+        return self._wait_motion_done(
+            timeout_s=timeout_s,
+            poll_interval_s=poll_interval_s,
+            label=f"KEBA 力控模式{mode}",
+        )
 
     @staticmethod
     def _angle_diff_deg(a: float, b: float) -> float:
@@ -677,7 +811,6 @@ class KebaRobot(RobotBase):
             if self._target_reached(target):
                 logger.info("KEBA move_and_wait: TCP 已确认到位")
                 return True
-            self.get_status()
             now = time.time()
             if now - last_log >= 2.0:
                 logger.info("KEBA move_and_wait: 等待 TCP 到位...")
@@ -693,7 +826,7 @@ class KebaRobot(RobotBase):
         读取实际 TCP 做到位确认；首次未到位时重新上电并重发一次目标。
         """
         for attempt in range(2):
-            ret = self.move_linear(target)
+            ret = self.move_linear(target, wait=False)
             if ret != 0:
                 if attempt == 0 and self.power_on():
                     continue
@@ -789,3 +922,87 @@ class KebaRobot(RobotBase):
     def __repr__(self) -> str:
         status = "connected" if self._connected else "disconnected"
         return f"KebaRobot(ip={self._ip!r}, port={self._port}, status={status})"
+
+    def write_pose_registers(self, pose: JointPose) -> bool:
+        """将目标关节角度写入 Modbus 寄存器区"""
+        if not self._client:
+            logger.warning("[write_pose_registers] 未初始化连接")
+            return False
+
+        regs = self.get_registers(pose)
+        logger.info(
+            "KEBA write_pose_registers: target=%s regs=%s",
+            [round(v, 3) for v in pose.to_list()],
+            regs,
+        )
+        with self._lock:
+            try:
+                result = self._client.write_registers(self.REG_JOINTDATA_WRITE, regs)
+            except ModbusException as e:
+                logger.warning("[write_pose_registers] 写入失败: %s", e)
+                return False
+        logger.info("KEBA write_pose_registers result: %s", result)
+        if hasattr(result, "isError") and result.isError():
+            logger.warning("[write_pose_registers] 写入返回错误: %s", result)
+            return False
+        return True
+
+    @staticmethod
+    def float_to_regs(f_val: float) -> Tuple[int, int]:
+        """将 float 转换为两个 16 位寄存器值（大端）"""
+        packed = struct.pack('>f', f_val)
+        high = (packed[0] << 8) | packed[1]
+        low = (packed[2] << 8) | packed[3]
+        return high, low
+
+    def get_registers(self, pose: JointPose) -> List[int]:
+        """将 JointPose 转换为 12 个 uint16 的列表"""
+        regs = []
+        for q in (pose.Q1, pose.Q2, pose.Q3, pose.Q4, pose.Q5, pose.Q6):
+            high, low = self.float_to_regs(q)
+            regs.extend([high, low])
+        return regs
+
+    def arm_move_joint(
+        self,
+        target: list,
+        wait: bool = True,
+        timeout_s: float = 30.0,
+        tolerance_deg: float = ARRIVAL_JOINT_TOL_DEG,
+        poll_interval_s: float = 0.1,
+    ) -> bool:
+        """关节目标运动：正解为 TCP 后复用已验证的 move_linear/move_and_wait 路径。"""
+        if not self._connected or self._client is None:
+            logger.warning("KEBA 未连接，无法执行关节运动")
+            return False
+
+        joint_target = JointPose(float(target[0]), float(target[1]), float(target[2]), float(target[3]), float(target[4]), float(target[5]))
+        joint_for_fk = self._map_joint_for_fk(joint_target)
+        target_pose = self._forward_kinematics(joint_for_fk)
+        if target_pose is None:
+            logger.warning("KEBA arm_move_joint: 目标关节正解失败")
+            return False
+
+        cart_target = SimpleNamespace(
+            x=float(target_pose.x) * 1000.0,
+            y=float(target_pose.y) * 1000.0,
+            z=float(target_pose.z) * 1000.0,
+            rx=float(target_pose.roll),
+            ry=float(target_pose.pitch),
+            rz=float(target_pose.yaw),
+        )
+        logger.info(
+            "KEBA arm_move_joint: 目标关节%s正解为 TCP(mm/deg)=X%.2f Y%.2f Z%.2f R%.2f P%.2f Y%.2f，复用%s",
+            [round(v, 3) for v in joint_target.to_list()],
+            cart_target.x,
+            cart_target.y,
+            cart_target.z,
+            cart_target.rx,
+            cart_target.ry,
+            cart_target.rz,
+            "move_and_wait" if wait else "move_linear",
+        )
+
+        if wait:
+            return self.move_and_wait(cart_target, timeout=timeout_s)
+        return self.move_linear(cart_target, wait=False) == 0

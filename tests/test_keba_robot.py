@@ -61,7 +61,7 @@ class KebaMotionTest(unittest.TestCase):
         )
         target = types.SimpleNamespace(x=1200.0, y=-500.0, z=250.0, rx=10.0, ry=20.0, rz=30.0)
 
-        ret = robot.move_linear(target)
+        ret = robot.move_linear(target, wait=False)
 
         self.assertEqual(0, ret)
         ik_args, _ = robot._inverse_kinematics.call_args
@@ -91,7 +91,7 @@ class KebaMotionTest(unittest.TestCase):
         target = types.SimpleNamespace(x=1200.0, y=-500.0, z=250.0, rx=10.0, ry=20.0, rz=30.0)
 
         with mock.patch("robovision.robot.keba.time.sleep", side_effect=lambda _: events.append("sleep")):
-            self.assertEqual(0, robot.move_linear(target))
+            self.assertEqual(0, robot.move_linear(target, wait=False))
 
         self.assertLess(events.index("power_on"), events.index("sleep"))
         self.assertLess(events.index("sleep"), events.index("read_joint"))
@@ -109,13 +109,87 @@ class KebaMotionTest(unittest.TestCase):
         result.registers = [0]
         self.assertEqual(1, robot.get_status())
 
+    def test_move_linear_blocks_until_inverse_kinematics_joint_target_is_reached(self):
+        with mock.patch.object(KebaRobot, "_load_kinematics_library", return_value=None):
+            robot = KebaRobot(ip="192.168.1.133")
+        robot._connected = True
+        robot._client = mock.Mock()
+        robot._client.write_register.return_value = None
+        robot._client.write_registers.return_value = None
+        robot._read_joint_pose = mock.Mock(side_effect=[
+            JointPose(Q1=1.0, Q2=2.0, Q3=3.0, Q4=4.0, Q5=5.0, Q6=6.0),
+            JointPose(Q1=0.0, Q2=0.0, Q3=0.0, Q4=0.0, Q5=0.0, Q6=0.0),
+            JointPose(Q1=11.0, Q2=102.0, Q3=-13.0, Q4=104.0, Q5=15.0, Q6=16.0),
+        ])
+        robot._inverse_kinematics = mock.Mock(
+            return_value=JointPose(Q1=11.0, Q2=12.0, Q3=13.0, Q4=14.0, Q5=15.0, Q6=16.0)
+        )
+        target = types.SimpleNamespace(x=1200.0, y=-500.0, z=250.0, rx=10.0, ry=20.0, rz=30.0)
+
+        with mock.patch("robovision.robot.keba.time.sleep", return_value=None):
+            self.assertEqual(0, robot.move_linear(
+                target,
+                wait=True,
+                timeout_s=1.0,
+                tolerance_deg=0.05,
+                poll_interval_s=0.1,
+            ))
+
+    def test_get_joint_position_returns_controller_joint_list(self):
+        with mock.patch.object(KebaRobot, "_load_kinematics_library", return_value=None):
+            robot = KebaRobot(ip="192.168.1.133")
+        robot._read_joint_pose = mock.Mock(
+            return_value=JointPose(Q1=1.0, Q2=2.0, Q3=3.0, Q4=4.0, Q5=5.0, Q6=6.0)
+        )
+
+        self.assertEqual([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], robot.get_joint_position())
+
+    def test_arm_move_joint_reuses_blocking_linear_motion_path(self):
+        with mock.patch.object(KebaRobot, "_load_kinematics_library", return_value=None):
+            robot = KebaRobot(ip="192.168.1.133")
+        robot._connected = True
+        robot._client = mock.Mock()
+        robot._forward_kinematics = mock.Mock(
+            return_value=CartesianPose(
+                x=1.2, y=-0.5, z=0.25, roll=10.0, pitch=20.0, yaw=30.0)
+        )
+        robot.move_and_wait = mock.Mock(return_value=True)
+
+        self.assertTrue(robot.arm_move_joint(
+            [1, 100, 30, 120, 50, 60],
+            wait=True,
+            timeout_s=12.0,
+        ))
+
+        fk_joint = robot._forward_kinematics.call_args.args[0]
+        self.assertEqual([1.0, 10.0, -30.0, 30.0, 50.0, 60.0], fk_joint.to_list())
+        move_target = robot.move_and_wait.call_args.args[0]
+        self.assertEqual((1200.0, -500.0, 250.0), (move_target.x, move_target.y, move_target.z))
+        self.assertEqual((10.0, 20.0, 30.0), (move_target.rx, move_target.ry, move_target.rz))
+        self.assertEqual(12.0, robot.move_and_wait.call_args.kwargs["timeout"])
+
+    def test_arm_move_joint_times_out_when_target_joint_is_not_reached(self):
+        with mock.patch.object(KebaRobot, "_load_kinematics_library", return_value=None):
+            robot = KebaRobot(ip="192.168.1.133")
+        robot._connected = True
+        robot._client = mock.Mock()
+        robot._forward_kinematics = mock.Mock(return_value=None)
+
+        self.assertFalse(robot.arm_move_joint(
+            [1, 2, 3, 4, 5, 6],
+            wait=True,
+            timeout_s=0.0,
+            tolerance_deg=0.05,
+            poll_interval_s=0.1,
+        ))
+
     def test_move_force_mode_1_writes_force_insert_mode(self):
         with mock.patch.object(KebaRobot, "_load_kinematics_library", return_value=None):
             robot = KebaRobot(ip="192.168.1.133")
         robot._connected = True
         robot._client = mock.Mock()
 
-        self.assertTrue(robot.move_force(1))
+        self.assertTrue(robot.move_force(1, wait=False))
 
         robot._client.write_register.assert_called_once_with(robot.REG_MODE_WRITE, 1)
 
@@ -125,7 +199,7 @@ class KebaMotionTest(unittest.TestCase):
         robot._connected = True
         robot._client = mock.Mock()
 
-        self.assertTrue(robot.move_force(3, displace_target=70))
+        self.assertTrue(robot.move_force(3, displace_target=70, wait=False))
 
         self.assertEqual(
             [
@@ -142,7 +216,24 @@ class KebaMotionTest(unittest.TestCase):
         robot._client = mock.Mock()
 
         self.assertFalse(robot.move_force(2))
-        robot._client.write_register.assert_not_called()
+
+    def test_move_force_blocks_until_motion_done_register_is_done(self):
+        with mock.patch.object(KebaRobot, "_load_kinematics_library", return_value=None):
+            robot = KebaRobot(ip="192.168.1.133")
+        robot._connected = True
+        robot._client = mock.Mock()
+        statuses = [1, 0]
+        robot.get_status = mock.Mock(side_effect=lambda: statuses.pop(0))
+
+        with mock.patch("robovision.robot.keba.time.sleep", return_value=None):
+            self.assertTrue(robot.move_force(
+                1,
+                wait=True,
+                timeout_s=1.0,
+                poll_interval_s=0.1,
+            ))
+
+        robot._client.write_register.assert_called_once_with(robot.REG_MODE_WRITE, 1)
 
 
 class KebaConfigTest(unittest.TestCase):

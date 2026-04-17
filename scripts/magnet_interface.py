@@ -57,7 +57,7 @@ def magnet_close()->None:
         print("磁吸模块Modbus连接已关闭")
 
 if __name__ == "__main__":
-    magnet_control(0)
+    magnet_control(1)
     magnet_close()
 
 

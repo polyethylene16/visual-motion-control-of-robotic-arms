@@ -8,6 +8,12 @@ from typing import Optional, Tuple, List
 from pymodbus.client import ModbusTcpClient
 from pymodbus.exceptions import ModbusException
 
+import ctypes
+import logging
+import math
+import os
+
+
 
 class JointPose:
     """关节角度数据类，包含 Q1~Q6 (单位：弧度，与C库保持一致)"""
@@ -589,6 +595,198 @@ class RobotInterface:
             self.client.close()
             self.client = None
             print("[close] Modbus 连接已关闭")
+    
+        # ==================== 齐次矩阵 / 位姿变换工具（集成到 KebaRobot 类） ====================
+    def pose_to_homogeneous_matrix(self, pose: CartesianPose, degrees=True) -> np.ndarray:
+        """位姿 → 4x4齐次矩阵"""
+        # ZYX 内旋 RPY：yaw(Z) → pitch(Y) → roll(X)
+        euler_angles = [pose.yaw, pose.pitch, pose.roll]
+        r = R.from_euler('ZYX', euler_angles, degrees=degrees)
+        T = np.eye(4)
+        T[:3, :3] = r.as_matrix()
+        T[:3, 3] = [pose.x, pose.y, pose.z]
+        return T
+
+    def homogeneous_matrix_to_pose(self, matrix: np.ndarray, degrees=True) -> CartesianPose:
+        """4x4齐次矩阵 → 笛卡尔位姿"""
+        if matrix.shape != (4, 4):
+            raise ValueError(f"矩阵必须是4x4，当前：{matrix.shape}")
+        x = matrix[0, 3]
+        y = matrix[1, 3]
+        z = matrix[2, 3]
+        rot_mat = matrix[:3, :3]
+        r = R.from_matrix(rot_mat)
+        yaw, pitch, roll = r.as_euler('ZYX', degrees=degrees)
+        return CartesianPose(x=x, y=y, z=z, roll=roll, pitch=pitch, yaw=yaw)
+    
+    #
+    def get_tcp_pose(self) -> Optional[Tuple[float, float, float, float, float, float]]:
+        """
+        获取当前 TCP 位姿（纯关节角正解实现）
+        内部直接完成 KEBA 映射：
+        Q2 -= 90, Q3 = -Q3, Q4 -= 90
+        返回格式：(x_m, y_m, z_m, rx_deg, ry_deg, rz_deg)
+        """
+        if not self._connected:
+            logger.debug("KEBA 未连接，无法获取 TCP 位姿")
+            return None
+
+        # 1. 读取关节角
+        joint = self._read_joint_pose()
+        if joint is None:
+            return None
+
+        # ===================== 在这里直接实现关节映射 =====================
+        # 直接按照 KEBA C 库要求修正角度，不调用任何外部方法
+        q1 = joint.Q1
+        q2 = joint.Q2 - 90.0   # Q2 -= 90
+        q3 = -joint.Q3         # Q3 = -Q3
+        q4 = joint.Q4 - 90.0   # Q4 -= 90
+        q5 = joint.Q5
+        q6 = joint.Q6
+        # =================================================================
+
+        # 2. 调用正运动学 C 库
+        try:
+            pose = self._kin_lib.JnttoZYX(q1, q2, q3, q4, q5, q6)
+        except Exception as exc:
+            logger.error("正运动学求解失败: %s", exc)
+            return None
+
+        # 3. 返回结果：米、度，ZYX 内旋 RPY
+        return (
+            round(float(pose.X), 6),
+            round(float(pose.Y), 6),
+            round(float(pose.Z), 6),
+            round(float(pose.roll), 6),
+            round(float(pose.pitch), 6),
+            round(float(pose.yaw), 6),
+        )
+
+
+    # ==================== 核心：相对运动接口 ====================
+    def move_relative_base(
+        self,
+        dx: float = 0.0,
+        dy: float = 0.0,
+        dz: float = 0.0,
+        drx: float = 0.0,
+        dry: float = 0.0,
+        drz: float = 0.0,
+        wait: bool = True,
+        timeout: float = 30.0
+    ) -> int:
+        """
+        【相对法兰/基坐标系】增量运动（世界系）
+        :param dx, dy, dz: 基系下位移增量，单位 mm
+        :param drx, dry, drz: 基系下旋转增量，单位 度
+        :param wait: 是否等待运动完成
+        :param timeout: 等待超时时间
+        :return: 0=成功, -1=失败, -2=超时
+        """
+        # 1. 获取当前TCP位姿
+        current_pose_tuple = self.get_tcp_pose()
+        if current_pose_tuple is None:
+            logger.error("move_relative_base: 获取当前TCP位姿失败")
+            return -1
+        x, y, z, rx, ry, rz = current_pose_tuple
+        current_pose = CartesianPose(x, y, z, rx, ry, rz)
+
+        # 2. 基系直接叠加增量（mm → m）
+        target_pose = CartesianPose(
+            x=current_pose.x + dx / 1000.0,
+            y=current_pose.y + dy / 1000.0,
+            z=current_pose.z + dz / 1000.0,
+            roll=current_pose.roll + drx,
+            pitch=current_pose.pitch + dry,
+            yaw=current_pose.yaw + drz
+        )
+
+        logger.info(
+            f"基系相对运动 | dx={dx:.1f}mm dy={dy:.1f}mm dz={dz:.1f}mm | "
+            f"drx={drx:.1f}° dry={dry:.1f}° drz={drz:.1f}°"
+        )
+
+        # 3. 执行直线运动
+        ret = self.move_linear(target_pose)
+        if ret != 0:
+            logger.error(f"move_relative_base: 运动启动失败，错误码={ret}")
+            return -1
+
+        # 4. 等待完成
+        if wait:
+            success = self._wait_until_target_reached(target_pose, timeout)
+            if not success:
+                logger.error(f"move_relative_base: 运动超时({timeout}s)")
+                return -2
+            logger.info("move_relative_base: 运动完成")
+        return 0
+
+    def move_relative_tool(
+        self,
+        dx: float = 0.0,
+        dy: float = 0.0,
+        dz: float = 0.0,
+        drx: float = 0.0,
+        dry: float = 0.0,
+        drz: float = 0.0,
+        wait: bool = True,
+        timeout: float = 30.0
+    ) -> int:
+        """
+        【相对工具/TCP坐标系】增量运动（末端系）
+        :param dx, dy, dz: 工具系下位移增量，单位 mm
+        :param drx, dry, drz: 工具系下旋转增量，单位 度
+        :param wait: 是否等待运动完成
+        :param timeout: 等待超时时间
+        :return: 0=成功, -1=失败, -2=超时
+        """
+        # 1. 获取当前TCP位姿
+        current_pose_tuple = self.get_tcp_pose()
+        if current_pose_tuple is None:
+            logger.error("move_relative_tool: 获取当前TCP位姿失败")
+            return -1
+        x, y, z, rx, ry, rz = current_pose_tuple
+        current_pose = CartesianPose(x, y, z, rx, ry, rz)
+
+        # 2. 转换为齐次矩阵
+        T_current = self.pose_to_homogeneous_matrix(current_pose)
+
+        # 3. 工具系增量变换（mm → m）
+        delta_pose = CartesianPose(
+            x=dx / 1000.0,
+            y=dy / 1000.0,
+            z=dz / 1000.0,
+            roll=drx,
+            pitch=dry,
+            yaw=drz
+        )
+        T_delta = self.pose_to_homogeneous_matrix(delta_pose)
+
+        # 4. 计算目标位姿：T_target = T_current @ T_delta（工具系相对运动）
+        T_target = T_current @ T_delta
+        target_pose = self.homogeneous_matrix_to_pose(T_target)
+
+        logger.info(
+            f"工具系相对运动 | dx={dx:.1f}mm dy={dy:.1f}mm dz={dz:.1f}mm | "
+            f"drx={drx:.1f}° dry={dry:.1f}° drz={drz:.1f}°"
+        )
+
+        # 5. 执行直线运动
+        ret = self.move_linear(target_pose)
+        if ret != 0:
+            logger.error(f"move_relative_tool: 运动启动失败，错误码={ret}")
+            return -1
+
+        # 6. 等待完成
+        if wait:
+            success = self._wait_until_target_reached(target_pose, timeout)
+            if not success:
+                logger.error(f"move_relative_tool: 运动超时({timeout}s)")
+                return -2
+            logger.info("move_relative_tool: 运动完成")
+        return 0
+
 
 
 def main():
@@ -627,18 +825,30 @@ def main():
                 current_joint.Q4 -= 90
 
                 # 正运动学：计算当前位姿
-                cartesian = robot.forward_kinematics(current_joint)
+                cartesian = robot.forward_kinematics(current_joint) 
+                cartesian = CartesianPose(369.938,-532.621,172.044,-171.8988,-70.8216,-92.8269)
+
+                cartesian.x /= 1000
+                cartesian.y /= 1000
+                cartesian.z /= 1000
+
                 if cartesian:
                     print("当前笛卡尔位姿:", cartesian)
 
-                # # 逆运动学：给定目标位姿，计算关节角
-                # target_pose = cartesian
-                # target_pose.z += 0.05
-                # target_joint = robot.inverse_kinematics(target_pose, current_joint)
+                with open("/home/nvidia/Downloads/HD/HD_0323/KEBA/log.txt",mode='+a') as f:
+                    f.write(str(cartesian)+'\n')
+                    
+                    f.close()
+                    
 
-                # target_joint.Q2 += 90
-                # target_joint.Q3 = -target_joint.Q3
-                # target_joint.Q4 += 90
+                # # 逆运动学：给定目标位姿，计算关节角
+                target_pose = cartesian
+                target_joint = robot.inverse_kinematics(target_pose, current_joint)
+                
+
+                target_joint.Q2 += 90
+                target_joint.Q3 = -target_joint.Q3
+                target_joint.Q4 += 90
 
                 # # if target_joint:
                 # #     print("逆解关节角:", target_joint)
@@ -650,7 +860,12 @@ def main():
 
                 # joint_pose  = target_joint
 
-                # robot.arm_move_joint(joint_pose)
+                # 关节运动
+                # robot.arm_move_joint(target_joint)
+
+                # 法兰坐标系运动
+                robot.move_relative_tool(dz=20)
+
                 # current_joint_2 = robot.arm_get_current_joint()
                 # print("当前关节角:", current_joint_2)
                 robot.close()
