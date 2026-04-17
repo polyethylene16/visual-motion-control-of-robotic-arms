@@ -37,7 +37,8 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
 
         self.assertEqual(9.5, args.insert_cm_insert)
         self.assertEqual(35.2, args.insert_cm_take)
-        self.assertEqual(6.0, args.force_insert_wait_s)
+        self.assertEqual(6.0, args.force_insert_active_wait_s)
+        self.assertEqual(4.0, args.force_insert_wait_s)
         self.assertEqual(2.0, args.force_retract_wait_s)
         self.assertEqual(1.0, args.return_joint_safety_wait_s)
 

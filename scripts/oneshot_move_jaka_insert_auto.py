@@ -704,8 +704,10 @@ def parse_args(argv=None):
                         help='等待稳定视觉窗口的超时秒数（默认 5.0）')
     parser.add_argument('--align-stable-spread-mm', type=float, default=0.5,
                         help='稳定窗口内 ArUco 平移误差最大波动 mm（默认 0.5）')
-    parser.add_argument('--force-insert-wait-s', type=float, default=6.0,
-                        help='力控插入完成后安全等待再拔出的秒数（默认 6.0）')
+    parser.add_argument('--force-insert-active-wait-s', type=float, default=6.0,
+                        help='力控插入下发后等待力控动作执行的秒数（默认 6.0）')
+    parser.add_argument('--force-insert-wait-s', type=float, default=4.0,
+                        help='力控插入完成后安全等待再拔出的秒数（默认 4.0）')
     parser.add_argument('--force-insert-done-timeout-s', type=float, default=30.0,
                         help='固定等待后继续等待 KEBA 插枪完成标志位的超时秒数（默认 30.0）')
     parser.add_argument('--force-retract-wait-s', type=float, default=2.0,
@@ -1169,7 +1171,12 @@ def main():
             poll_interval_s=0.1,
         ):
             raise RuntimeError("4.1 力控插入下发失败")
-        return True
+        return wait_force_safety_delay(
+            abort_event,
+            wait_s=args.force_insert_active_wait_s,
+            label="力控插入执行",
+            poll_interval_s=0.1,
+        )
 
     def _auto_force_insert_safety_wait():
         check_abort(abort_event, "力控插入完成后安全等待")
@@ -1248,7 +1255,7 @@ def main():
                lambda: _auto_align("插枪"))
         _stage(8, total, "插枪普通插入",
                lambda: _auto_tool_z_move(auto_cfg.charge_insert_mm, "3.2 插枪普通插入"))
-        _stage(9, total, "力控插入",
+        _stage(9, total, f"力控插入并等待 {args.force_insert_active_wait_s:.2f}s",
                _auto_force_insert)
         _stage(10, total, f"力控插入完成后安全等待 {args.force_insert_wait_s:.2f}s",
                _auto_force_insert_safety_wait)

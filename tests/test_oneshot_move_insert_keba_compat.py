@@ -68,7 +68,7 @@ class KebaMoveAndWaitArrivalTest(unittest.TestCase):
             def _load_kinematics_library(self):
                 pass
 
-            def move_linear(self, target):
+            def move_linear(self, target, wait=True):
                 self.move_calls += 1
                 return 0
 

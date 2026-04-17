@@ -19,7 +19,6 @@ import os
 import struct
 import threading
 import time
-from types import SimpleNamespace
 from typing import List, Optional, Tuple
 
 from pymodbus.client import ModbusTcpClient
@@ -105,15 +104,15 @@ class KebaRobot(RobotBase):
     """
 
     # Modbus 寄存器地址
-    REG_POWERON_WRITE = 2
+    REG_POWERON_WRITE = 2 # 写power
     REG_START_WRITE = 3
     REG_MOTIONDONE_READ = 6
-    REG_MODE_WRITE = 7
-    REG_MODE3TARGET_WRITE = 10000
-    REG_JOINTDATA_READ = 12288
-    REG_JOINTDATA_WRITE = 15200
-    REG_JOINTDATASENDSTATE_WRITE = 15212
-    REG_POWERON_READ = 4
+    REG_MODE_WRITE = 7 # 设置力控模式，模式1力控，模式3带目标位移的力控
+    REG_MODE3TARGET_WRITE = 10000 # 目标位移
+    REG_JOINTDATA_READ = 12288 # 读取关节角数据
+    REG_JOINTDATA_WRITE = 15200 # 写入关节角数据
+    REG_JOINTDATASENDSTATE_WRITE = 15212 # 触发运动？
+    REG_POWERON_READ = 4 # 读power
     ARRIVAL_TRANS_TOL_M = 0.002
     ARRIVAL_ROT_TOL_DEG = 1.0
     ARRIVAL_JOINT_TOL_DEG = 0.5
@@ -971,38 +970,50 @@ class KebaRobot(RobotBase):
         tolerance_deg: float = ARRIVAL_JOINT_TOL_DEG,
         poll_interval_s: float = 0.1,
     ) -> bool:
-        """关节目标运动：正解为 TCP 后复用已验证的 move_linear/move_and_wait 路径。"""
+        """关节目标运动：直接写目标关节寄存器，按关节误差阻塞等待。"""
         if not self._connected or self._client is None:
             logger.warning("KEBA 未连接，无法执行关节运动")
             return False
 
-        joint_target = JointPose(float(target[0]), float(target[1]), float(target[2]), float(target[3]), float(target[4]), float(target[5]))
-        joint_for_fk = self._map_joint_for_fk(joint_target)
-        target_pose = self._forward_kinematics(joint_for_fk)
-        if target_pose is None:
-            logger.warning("KEBA arm_move_joint: 目标关节正解失败")
+        if not self._ensure_powered_for_motion("arm_move_joint"):
             return False
 
-        cart_target = SimpleNamespace(
-            x=float(target_pose.x) * 1000.0,
-            y=float(target_pose.y) * 1000.0,
-            z=float(target_pose.z) * 1000.0,
-            rx=float(target_pose.roll),
-            ry=float(target_pose.pitch),
-            rz=float(target_pose.yaw),
+        joint_target = JointPose(
+            float(target[0]),
+            float(target[1]),
+            float(target[2]),
+            float(target[3]),
+            float(target[4]),
+            float(target[5]),
         )
+        registers = self._joint_to_registers(joint_target)
         logger.info(
-            "KEBA arm_move_joint: 目标关节%s正解为 TCP(mm/deg)=X%.2f Y%.2f Z%.2f R%.2f P%.2f Y%.2f，复用%s",
+            "KEBA arm_move_joint: 直接写入目标关节%s wait=%s",
             [round(v, 3) for v in joint_target.to_list()],
-            cart_target.x,
-            cart_target.y,
-            cart_target.z,
-            cart_target.rx,
-            cart_target.ry,
-            cart_target.rz,
-            "move_and_wait" if wait else "move_linear",
+            bool(wait),
         )
 
-        if wait:
-            return self.move_and_wait(cart_target, timeout=timeout_s)
-        return self.move_linear(cart_target, wait=False) == 0
+        with self._lock:
+            try:
+                self._client.write_register(self.REG_MODE_WRITE, 0)
+                time.sleep(0.005)
+                self._client.write_registers(self.REG_JOINTDATA_WRITE, registers)
+                time.sleep(0.005)
+                self._client.write_register(self.REG_JOINTDATASENDSTATE_WRITE, 1)
+                time.sleep(0.5)
+                self._client.write_register(self.REG_JOINTDATASENDSTATE_WRITE, 0)
+            except ModbusException as exc:
+                logger.warning("KEBA arm_move_joint 写寄存器异常: %s", exc)
+                return False
+            except Exception as exc:
+                logger.warning("KEBA arm_move_joint 失败: %s", exc)
+                return False
+
+        if not wait:
+            return True
+        return self._wait_joint_reached(
+            joint_target,
+            timeout_s=timeout_s,
+            tolerance_deg=tolerance_deg,
+            poll_interval_s=poll_interval_s,
+        )

@@ -144,44 +144,56 @@ class KebaMotionTest(unittest.TestCase):
 
         self.assertEqual([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], robot.get_joint_position())
 
-    def test_arm_move_joint_reuses_blocking_linear_motion_path(self):
+    def test_arm_move_joint_writes_joint_registers_and_waits_for_target_joint(self):
         with mock.patch.object(KebaRobot, "_load_kinematics_library", return_value=None):
             robot = KebaRobot(ip="192.168.1.133")
         robot._connected = True
         robot._client = mock.Mock()
-        robot._forward_kinematics = mock.Mock(
-            return_value=CartesianPose(
-                x=1.2, y=-0.5, z=0.25, roll=10.0, pitch=20.0, yaw=30.0)
+        robot._client.write_register.return_value = None
+        robot._client.write_registers.return_value = None
+        robot.get_power_status = mock.Mock(return_value=1)
+        robot._read_joint_pose = mock.Mock(side_effect=[
+            JointPose(Q1=0.0, Q2=0.0, Q3=0.0, Q4=0.0, Q5=0.0, Q6=0.0),
+            JointPose(Q1=1.0, Q2=100.0, Q3=30.0, Q4=120.0, Q5=50.0, Q6=60.0),
+        ])
+
+        with mock.patch("robovision.robot.keba.time.sleep", return_value=None):
+            self.assertTrue(robot.arm_move_joint(
+                [1, 100, 30, 120, 50, 60],
+                wait=True,
+                timeout_s=1.0,
+                tolerance_deg=0.05,
+                poll_interval_s=0.1,
+            ))
+
+        robot._client.write_register.assert_any_call(robot.REG_MODE_WRITE, 0)
+        robot._client.write_registers.assert_called_once_with(
+            robot.REG_JOINTDATA_WRITE,
+            robot._joint_to_registers(JointPose(1, 100, 30, 120, 50, 60)),
         )
-        robot.move_and_wait = mock.Mock(return_value=True)
-
-        self.assertTrue(robot.arm_move_joint(
-            [1, 100, 30, 120, 50, 60],
-            wait=True,
-            timeout_s=12.0,
-        ))
-
-        fk_joint = robot._forward_kinematics.call_args.args[0]
-        self.assertEqual([1.0, 10.0, -30.0, 30.0, 50.0, 60.0], fk_joint.to_list())
-        move_target = robot.move_and_wait.call_args.args[0]
-        self.assertEqual((1200.0, -500.0, 250.0), (move_target.x, move_target.y, move_target.z))
-        self.assertEqual((10.0, 20.0, 30.0), (move_target.rx, move_target.ry, move_target.rz))
-        self.assertEqual(12.0, robot.move_and_wait.call_args.kwargs["timeout"])
+        robot._client.write_register.assert_any_call(robot.REG_JOINTDATASENDSTATE_WRITE, 1)
+        robot._client.write_register.assert_any_call(robot.REG_JOINTDATASENDSTATE_WRITE, 0)
 
     def test_arm_move_joint_times_out_when_target_joint_is_not_reached(self):
         with mock.patch.object(KebaRobot, "_load_kinematics_library", return_value=None):
             robot = KebaRobot(ip="192.168.1.133")
         robot._connected = True
         robot._client = mock.Mock()
-        robot._forward_kinematics = mock.Mock(return_value=None)
+        robot._client.write_register.return_value = None
+        robot._client.write_registers.return_value = None
+        robot.get_power_status = mock.Mock(return_value=1)
+        robot._read_joint_pose = mock.Mock(
+            return_value=JointPose(Q1=0.0, Q2=0.0, Q3=0.0, Q4=0.0, Q5=0.0, Q6=0.0)
+        )
 
-        self.assertFalse(robot.arm_move_joint(
-            [1, 2, 3, 4, 5, 6],
-            wait=True,
-            timeout_s=0.0,
-            tolerance_deg=0.05,
-            poll_interval_s=0.1,
-        ))
+        with mock.patch("robovision.robot.keba.time.sleep", return_value=None):
+            self.assertFalse(robot.arm_move_joint(
+                [1, 2, 3, 4, 5, 6],
+                wait=True,
+                timeout_s=0.0,
+                tolerance_deg=0.05,
+                poll_interval_s=0.1,
+            ))
 
     def test_move_force_mode_1_writes_force_insert_mode(self):
         with mock.patch.object(KebaRobot, "_load_kinematics_library", return_value=None):
