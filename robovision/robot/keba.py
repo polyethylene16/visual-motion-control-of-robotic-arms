@@ -710,14 +710,22 @@ class KebaRobot(RobotBase):
         label: str = "KEBA 运动",
     ) -> bool:
         deadline = time.time() + max(0.0, float(timeout_s))
+        seen_busy = False
         while True:
             status = self.get_status()
-            logger.info("%s等待完成标志位: status=%s", label, status)
-            if status == 0:
-                logger.info("%s完成标志位已确认", label)
+            logger.info("%s等待完成标志位: status=%s seen_busy=%s", label, status, seen_busy)
+            if status == 1:
+                seen_busy = True
+            elif status == 0 and seen_busy:
+                logger.info("%s完成标志位已确认，本次动作已经历 busy->done", label)
                 return True
             if time.time() >= deadline:
-                logger.warning("%s等待完成标志位超时 %.1fs", label, float(timeout_s))
+                logger.warning(
+                    "%s等待完成标志位超时 %.1fs seen_busy=%s",
+                    label,
+                    float(timeout_s),
+                    seen_busy,
+                )
                 return False
             time.sleep(float(poll_interval_s))
 

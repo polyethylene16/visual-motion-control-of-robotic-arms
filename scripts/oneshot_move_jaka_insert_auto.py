@@ -200,20 +200,20 @@ def sleep_with_abort(duration_s, abort_event, interval_s=0.1, sleep_fn=time.slee
         sleep_fn(min(float(interval_s), remaining))
 
 
-def _read_keba_motion_done(robot):
-    """Return True when KEBA reports motion done, False when busy, None if unreadable."""
+def _read_keba_motion_status(robot):
+    """Return common KEBA motion status: 0 idle/done, 1 busy, None if unreadable."""
     get_status = getattr(robot, 'get_status', None)
     if callable(get_status):
         status = get_status()
         if status is not None:
-            return int(status) == 0
+            return int(status)
 
     for attr in ('get_keba_motion_done', 'arm_get_motionStatus'):
         read_done = getattr(robot, attr, None)
         if callable(read_done):
             done = read_done()
             if done is not None:
-                return int(done) == 1
+                return 0 if int(done) == 1 else 1
 
     return None
 
@@ -226,18 +226,21 @@ def wait_keba_motion_done(
     sleep_fn=time.sleep,
     context="KEBA 运动完成标志位",
 ):
-    """Wait until KEBA reports the active motion is complete."""
+    """Wait until KEBA reports the active motion entered busy and returned to done."""
     timeout_s = None if timeout_s is None else float(timeout_s)
     deadline = None if timeout_s is None else time.time() + max(0.0, timeout_s)
+    seen_busy = False
     while True:
         check_abort(abort_event, f"等待 {context}")
-        done = _read_keba_motion_done(robot)
-        if done is True:
+        status = _read_keba_motion_status(robot)
+        if status == 1:
+            seen_busy = True
+        elif status == 0 and seen_busy:
             logger.info("%s已确认", context)
             return True
         if deadline is not None and time.time() >= deadline:
             raise RuntimeError(f"等待 {context}超时")
-        if done is None:
+        if status is None:
             logger.debug("%s暂不可读，继续等待", context)
         sleep_fn(float(poll_interval_s))
 
@@ -631,7 +634,9 @@ def execute_keba_force_mode(
         ok = move_force(
             int(mode),
             displace_target=int(displace_target),
-            wait=False,
+            wait=True,
+            timeout_s=float(timeout_s),
+            poll_interval_s=float(poll_interval_s),
         )
     except TypeError:
         ok = move_force(int(mode), displace_target=int(displace_target))
@@ -704,10 +709,10 @@ def parse_args(argv=None):
                         help='等待稳定视觉窗口的超时秒数（默认 5.0）')
     parser.add_argument('--align-stable-spread-mm', type=float, default=0.5,
                         help='稳定窗口内 ArUco 平移误差最大波动 mm（默认 0.5）')
-    parser.add_argument('--force-insert-active-wait-s', type=float, default=6.0,
-                        help='力控插入下发后等待力控动作执行的秒数（默认 6.0）')
-    parser.add_argument('--force-insert-wait-s', type=float, default=4.0,
-                        help='力控插入完成后安全等待再拔出的秒数（默认 4.0）')
+    parser.add_argument('--force-insert-active-wait-s', type=float, default=0.0,
+                        help='兼容保留参数；力控插入现已由驱动阻塞等待完成（默认 0.0）')
+    parser.add_argument('--force-insert-wait-s', type=float, default=2.0,
+                        help='力控插入完成后额外保持再拔出的秒数（默认 2.0）')
     parser.add_argument('--force-insert-done-timeout-s', type=float, default=30.0,
                         help='固定等待后继续等待 KEBA 插枪完成标志位的超时秒数（默认 30.0）')
     parser.add_argument('--force-retract-wait-s', type=float, default=2.0,
@@ -1171,12 +1176,7 @@ def main():
             poll_interval_s=0.1,
         ):
             raise RuntimeError("4.1 力控插入下发失败")
-        return wait_force_safety_delay(
-            abort_event,
-            wait_s=args.force_insert_active_wait_s,
-            label="力控插入执行",
-            poll_interval_s=0.1,
-        )
+        return True
 
     def _auto_force_insert_safety_wait():
         check_abort(abort_event, "力控插入完成后安全等待")
@@ -1255,9 +1255,9 @@ def main():
                lambda: _auto_align("插枪"))
         _stage(8, total, "插枪普通插入",
                lambda: _auto_tool_z_move(auto_cfg.charge_insert_mm, "3.2 插枪普通插入"))
-        _stage(9, total, f"力控插入并等待 {args.force_insert_active_wait_s:.2f}s",
+        _stage(9, total, "力控插入",
                _auto_force_insert)
-        _stage(10, total, f"力控插入完成后安全等待 {args.force_insert_wait_s:.2f}s",
+        _stage(10, total, f"力控插入完成后保持 {args.force_insert_wait_s:.2f}s",
                _auto_force_insert_safety_wait)
         _stage(11, total, "力控拔出",
                _auto_force_retract)

@@ -229,12 +229,12 @@ class KebaMotionTest(unittest.TestCase):
 
         self.assertFalse(robot.move_force(2))
 
-    def test_move_force_blocks_until_motion_done_register_is_done(self):
+    def test_move_force_blocks_until_motion_cycle_finishes(self):
         with mock.patch.object(KebaRobot, "_load_kinematics_library", return_value=None):
             robot = KebaRobot(ip="192.168.1.133")
         robot._connected = True
         robot._client = mock.Mock()
-        statuses = [1, 0]
+        statuses = [0, 1, 1, 0]
         robot.get_status = mock.Mock(side_effect=lambda: statuses.pop(0))
 
         with mock.patch("robovision.robot.keba.time.sleep", return_value=None):
@@ -246,6 +246,22 @@ class KebaMotionTest(unittest.TestCase):
             ))
 
         robot._client.write_register.assert_called_once_with(robot.REG_MODE_WRITE, 1)
+
+    def test_move_force_times_out_if_motion_done_never_enters_busy_state(self):
+        with mock.patch.object(KebaRobot, "_load_kinematics_library", return_value=None):
+            robot = KebaRobot(ip="192.168.1.133")
+        robot._connected = True
+        robot._client = mock.Mock()
+        robot.get_status = mock.Mock(return_value=0)
+
+        with mock.patch("robovision.robot.keba.time.sleep", return_value=None):
+            self.assertFalse(robot.move_force(
+                3,
+                displace_target=70,
+                wait=True,
+                timeout_s=0.0,
+                poll_interval_s=0.1,
+            ))
 
 
 class KebaConfigTest(unittest.TestCase):

@@ -37,8 +37,8 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
 
         self.assertEqual(9.5, args.insert_cm_insert)
         self.assertEqual(35.2, args.insert_cm_take)
-        self.assertEqual(6.0, args.force_insert_active_wait_s)
-        self.assertEqual(4.0, args.force_insert_wait_s)
+        self.assertEqual(0.0, args.force_insert_active_wait_s)
+        self.assertEqual(2.0, args.force_insert_wait_s)
         self.assertEqual(2.0, args.force_retract_wait_s)
         self.assertEqual(1.0, args.return_joint_safety_wait_s)
 
@@ -332,12 +332,12 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
 
         self.assertEqual([0.1], calls)
 
-    def test_wait_keba_motion_done_waits_until_common_status_is_idle(self):
+    def test_wait_keba_motion_done_waits_until_motion_cycle_returns_to_idle(self):
         abort_event = threading.Event()
 
         class _Robot:
             def __init__(self):
-                self.statuses = [1, 1, 0]
+                self.statuses = [0, 1, 1, 0]
                 self.calls = 0
 
             def get_status(self):
@@ -354,15 +354,15 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
             poll_interval_s=0.1,
             sleep_fn=sleeps.append,
         ))
-        self.assertEqual(3, robot.calls)
-        self.assertEqual([0.1, 0.1], sleeps)
+        self.assertEqual(4, robot.calls)
+        self.assertEqual([0.1, 0.1, 0.1], sleeps)
 
     def test_wait_keba_motion_done_uses_raw_keba_done_flag_when_needed(self):
         abort_event = threading.Event()
 
         class _Robot:
             def __init__(self):
-                self.flags = [0, 1]
+                self.flags = [1, 0, 1]
 
             def get_keba_motion_done(self):
                 return self.flags.pop(0)
@@ -376,7 +376,23 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
             poll_interval_s=0.1,
             sleep_fn=sleeps.append,
         ))
-        self.assertEqual([0.1], sleeps)
+        self.assertEqual([0.1, 0.1], sleeps)
+
+    def test_wait_keba_motion_done_times_out_without_observing_busy_state(self):
+        abort_event = threading.Event()
+
+        class _Robot:
+            def get_keba_motion_done(self):
+                return 1
+
+        with self.assertRaises(RuntimeError):
+            script.wait_keba_motion_done(
+                _Robot(),
+                abort_event,
+                timeout_s=0.0,
+                poll_interval_s=0.1,
+                sleep_fn=lambda _seconds: None,
+            )
 
     def test_execute_joint_move_uses_driver_blocking_joint_move(self):
         abort_event = threading.Event()
@@ -505,7 +521,7 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
             ))
         self.assertEqual([(6.0, abort_event, 0.2)], calls)
 
-    def test_execute_keba_force_mode_only_sends_force_mode_without_done_poll(self):
+    def test_execute_keba_force_mode_waits_for_force_motion_done(self):
         calls = []
 
         class _Robot:
@@ -525,7 +541,9 @@ class OneShotMoveJakaInsertAutoConfigTest(unittest.TestCase):
                 3,
                 {
                     "displace_target": 70,
-                    "wait": False,
+                    "wait": True,
+                    "timeout_s": 2.0,
+                    "poll_interval_s": 0.2,
                 },
             )
         ], calls)
