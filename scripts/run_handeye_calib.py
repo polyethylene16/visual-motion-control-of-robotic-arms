@@ -6,11 +6,11 @@
 从文件加载数据，执行手眼标定，保存结果。
 
 用法：
-    python scripts/run_handeye_calib.py
-    python scripts/run_handeye_calib.py --full
-    python scripts/run_handeye_calib.py --compare-methods --outlier-rejection --refine
-    python scripts/run_handeye_calib.py --loo
-    python scripts/run_handeye_calib.py --method HORAUD --outlier-rejection --max-error 3.0
+    python scripts/run_handeye_calib.py --mode eye-in-hand
+    python scripts/run_handeye_calib.py --mode eye-in-hand --full
+    python scripts/run_handeye_calib.py --mode eye-in-hand --compare-methods --outlier-rejection --refine
+    python scripts/run_handeye_calib.py --mode eye-in-hand --loo
+    python scripts/run_handeye_calib.py --mode eye-in-hand --method HORAUD --outlier-rejection --max-error 3.0
 """
 
 import argparse
@@ -48,7 +48,7 @@ def parse_args():
                         help='机械臂位姿文件（end2base，单位：毫米）；不传时按 --mode 选择默认目录')
     parser.add_argument('--output', type=str, default=None,
                         help='输出结果文件（4x4 矩阵）；不传时 eye-in-hand 写 hand_eye_result.txt，eye-to-hand 写 base_from_cam_result.txt')
-    parser.add_argument('--mode', type=str, default='eye-in-hand',
+    parser.add_argument('--mode', type=str, required=True,
                         choices=HAND_EYE_MODES,
                         help='标定模式：eye-in-hand 输出 cam2gripper；eye-to-hand 输出 base_from_cam')
     parser.add_argument('--no-save', action='store_true', help='仅计算，不保存结果')
@@ -76,7 +76,7 @@ def parse_args():
 
 def resolve_default_paths(args):
     """按标定模式补齐默认输入/输出路径，避免两种外参混写。"""
-    default_dir = 'data/handeye' if args.mode == 'eye-in-hand' else 'data/handeye_eye_to_hand'
+    default_dir = 'data/handeye_eye_in_hand' if args.mode == 'eye-in-hand' else 'data/handeye_eye_to_hand'
     if args.board is None:
         args.board = os.path.join(default_dir, 'board_to_cam.txt')
     if args.robot is None:

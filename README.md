@@ -5,7 +5,7 @@
 ## 功能概述
 
 - **内参标定**：基于棋盘格的相机内参标定与验证
-- **手眼标定**：Eye-in-Hand 配置，多方法自动对比（TSAI/PARK/HORAUD/ANDREFF/DANIILIDIS）、异常点剔除、非线性优化、留一法分析
+- **手眼标定**：支持 Eye-in-Hand / Eye-to-Hand，多方法自动对比（TSAI/PARK/HORAUD/ANDREFF/DANIILIDIS）、异常点剔除、非线性优化、留一法分析
 - **位姿估计**：ArUco 多标记检测，卡尔曼滤波平滑，多方法 PnP 最优选择
 - **视觉伺服**：PBVS 手动步进 + 自动收敛，自适应 gain，安全检查
 - **精度验证**：坐标链一致性检验，平移/旋转分量独立验证
@@ -100,8 +100,8 @@ python scripts/collect_aruco_poses.py --camera rtsp_webcam --no-robot
 # 采集手眼标定数据（棋盘格）
 python scripts/collect_handeye_data.py --camera hikvision_normal
 
-# 手眼标定
-python scripts/run_handeye_calib.py
+# 手眼标定（必须显式指定模式）
+python scripts/run_handeye_calib.py --mode eye-to-hand
 
 # 在线估计目标位姿并验证（充电口场景）
 python scripts/estimate_target_pose.py --camera hikvision_normal
@@ -174,7 +174,52 @@ Eye-in-Hand 求解相机→末端的固定变换 `cam2gripper`；Eye-to-Hand 求
 
 ### 第 1 步：`collect_handeye_data.py` — 采集配对数据
 
-连接相机与机械臂，将棋盘格固定在桌面，手动移动机械臂到不同姿态后按 `s` 同步保存：
+手眼标定数据按模式分目录保存：
+
+| 模式 | 适用安装 | 数据目录 | 结果文件 |
+|------|----------|----------|----------|
+| `eye-in-hand` | 相机固定在机械臂末端 | `data/handeye_eye_in_hand/` | `hand_eye_result.txt` (`cam2gripper`) |
+| `eye-to-hand` | 相机固定在外部 | `data/handeye_eye_to_hand/` | `base_from_cam_result.txt` (`base_from_cam`) |
+
+`--mode` 是必填参数。漏传时脚本会直接退出，避免把两种模式的数据写到错误目录。
+
+#### 自动采集（推荐）
+
+当前默认配置使用 KEBA 机械臂和 Orbbec 相机。眼在手外时，先 dry-run 检查轨迹：
+
+```bash
+/home/nvidia/miniconda3/envs/fisheye_env/bin/python scripts/auto_handeye_collect.py \
+    --mode eye-to-hand \
+    --motion-frame tool \
+    --dry-run
+```
+
+确认安全后开始采集：
+
+```bash
+/home/nvidia/miniconda3/envs/fisheye_env/bin/python scripts/auto_handeye_collect.py \
+    --mode eye-to-hand \
+    --motion-frame tool \
+    --no-display
+```
+
+采集成功后自动写入：
+
+- `data/handeye_eye_to_hand/board_to_cam.txt` — 棋盘格→相机位姿
+- `data/handeye_eye_to_hand/robot_tcp.txt` — 机械臂末端→基座位姿
+
+眼在手上时把模式切换为 `eye-in-hand`，数据会写入 `data/handeye_eye_in_hand/`：
+
+```bash
+/home/nvidia/miniconda3/envs/fisheye_env/bin/python scripts/auto_handeye_collect.py \
+    --mode eye-in-hand \
+    --motion-frame tool \
+    --no-display
+```
+
+#### 手动采集
+
+连接相机与机械臂，将棋盘格固定在桌面，手动移动机械臂到不同姿态后按 `s` 同步保存。手动脚本默认用于 eye-in-hand 数据目录：
 
 ```bash
 python scripts/collect_handeye_data.py --camera hikvision_normal
@@ -187,42 +232,62 @@ python scripts/collect_handeye_data.py --camera hikvision_normal
 | `q` / `ESC` | 退出 |
 
 采集结果：
-- `Handeyecalib/board_to_cam.txt` — 棋盘格→相机位姿（米，XYZ内旋）
-- `Handeyecalib/robot_tcp.txt` — 机械臂末端→基座位姿（JAKA TCP 原始单位）
+- `data/handeye_eye_in_hand/board_to_cam.txt` — 棋盘格→相机位姿
+- `data/handeye_eye_in_hand/robot_tcp.txt` — 机械臂末端→基座位姿
 
 ### 第 2 步：`run_handeye_calib.py` — 计算标定结果
 
 ```bash
-# 基本用法（默认 eye-in-hand + TSAI，与旧版行为一致）
-python scripts/run_handeye_calib.py
+# 眼在手外：相机固定在外部，棋盘格固定在工具端
+/home/nvidia/miniconda3/envs/fisheye_env/bin/python scripts/run_handeye_calib.py \
+    --mode eye-to-hand
 
 # 全量优化：多方法对比 + 异常点剔除 + 非线性精炼
-python scripts/run_handeye_calib.py --full
+/home/nvidia/miniconda3/envs/fisheye_env/bin/python scripts/run_handeye_calib.py \
+    --mode eye-to-hand \
+    --full
 
-# 眼在手外：相机固定在外部，棋盘格固定在工具端
-python scripts/run_handeye_calib.py --mode eye-to-hand
+# 眼在手外 + 留一法诊断
+/home/nvidia/miniconda3/envs/fisheye_env/bin/python scripts/run_handeye_calib.py \
+    --mode eye-to-hand \
+    --full \
+    --loo
+
+# 眼在手上
+/home/nvidia/miniconda3/envs/fisheye_env/bin/python scripts/run_handeye_calib.py \
+    --mode eye-in-hand \
+    --full
 
 # 眼在手外 + 自定义数据路径
-python scripts/run_handeye_calib.py \
+/home/nvidia/miniconda3/envs/fisheye_env/bin/python scripts/run_handeye_calib.py \
     --mode eye-to-hand \
     --board data/handeye_eye_to_hand/board_to_cam.txt \
     --robot data/handeye_eye_to_hand/robot_tcp.txt \
     --output data/handeye_eye_to_hand/base_from_cam_result.txt
 
 # 仅多方法对比（自动选最优）
-python scripts/run_handeye_calib.py --compare-methods
+/home/nvidia/miniconda3/envs/fisheye_env/bin/python scripts/run_handeye_calib.py \
+    --mode eye-to-hand \
+    --compare-methods
 
 # 指定方法 + 异常点剔除（阈值 3mm）
-python scripts/run_handeye_calib.py --method horaud --outlier-rejection --max-error 3.0
+/home/nvidia/miniconda3/envs/fisheye_env/bin/python scripts/run_handeye_calib.py \
+    --mode eye-to-hand \
+    --method horaud \
+    --outlier-rejection \
+    --max-error 3.0
 
 # 留一法分析（定位坏点）
-python scripts/run_handeye_calib.py --loo
+/home/nvidia/miniconda3/envs/fisheye_env/bin/python scripts/run_handeye_calib.py \
+    --mode eye-to-hand \
+    --loo
 
 # 自定义数据路径
-python scripts/run_handeye_calib.py \
-    --board Handeyecalib/board_to_cam.txt \
-    --robot Handeyecalib/robot_tcp.txt \
-    --output Handeyecalib/hand_eye_result.txt
+/home/nvidia/miniconda3/envs/fisheye_env/bin/python scripts/run_handeye_calib.py \
+    --mode eye-in-hand \
+    --board data/handeye_eye_in_hand/board_to_cam.txt \
+    --robot data/handeye_eye_in_hand/robot_tcp.txt \
+    --output data/handeye_eye_in_hand/hand_eye_result.txt
 ```
 
 #### 优化参数
@@ -270,7 +335,7 @@ python scripts/run_handeye_calib.py \
 
 默认保存路径按模式分开，避免两种外参混用：
 
-- Eye-in-Hand：`data/handeye/hand_eye_result.txt`，文件头标记 `transform: cam2gripper`
+- Eye-in-Hand：`data/handeye_eye_in_hand/hand_eye_result.txt`，文件头标记 `transform: cam2gripper`
 - Eye-to-Hand：`data/handeye_eye_to_hand/base_from_cam_result.txt`，文件头标记 `transform: base_from_cam`
 
 `--full` 会启用多方法对比、异常点剔除和非线性精炼。若它需要剔除大量样本，或者优化后外参平移量明显不符合现场相机安装距离，即使最终一致性误差较小，也应视为数据或坐标约定存在问题，而不是直接采用该结果。
@@ -561,25 +626,31 @@ python scripts/auto_charge_main.py --start-state MOVE_TO_CHARGE_PRE
 
 ```bash
 # 用当前 TCP 作为采样中心
-python scripts/auto_handeye_collect.py --camera hikvision_normal --robot-driver modbus
+python scripts/auto_handeye_collect.py \
+    --mode eye-to-hand \
+    --camera orbbec_335lg \
+    --robot-driver keba
 
 # 显式指定采样中心
 python scripts/auto_handeye_collect.py \
-    --camera hikvision_normal \
-    --robot-driver modbus \
+    --mode eye-to-hand \
+    --camera orbbec_335lg \
+    --robot-driver keba \
     --start-pose -350 750 350 -177.5 -1.6 89.5
 
 # 先看采样点，不实际运动
 python scripts/auto_handeye_collect.py \
-    --camera hikvision_normal \
-    --robot-driver modbus \
+    --mode eye-to-hand \
+    --camera orbbec_335lg \
+    --robot-driver keba \
     --start-pose -350 750 350 -177.5 -1.6 89.5 \
     --dry-run
 
 # 沿中心 TCP 的工具坐标系生成采样点
 python scripts/auto_handeye_collect.py \
-    --camera hikvision_normal \
-    --robot-driver modbus \
+    --mode eye-to-hand \
+    --camera orbbec_335lg \
+    --robot-driver keba \
     --motion-frame tool
 ```
 
@@ -633,14 +704,14 @@ python scripts/verify_pose_chain.py
 python scripts/verify_pose_chain.py \
     --aruco-file aruco_pose_id0.txt \
     --tcp-file robot_tcp_id0.txt \
-    --hand-eye Handeyecalib/hand_eye_result.txt
+    --hand-eye data/handeye_eye_in_hand/hand_eye_result.txt
 ```
 
 | 参数 | 说明 |
 |------|------|
 | `--aruco-file` | ArUco 位姿文件（默认 `aruco_pose_id0.txt`）|
 | `--tcp-file` | 与 aruco-file 行对行对齐的 TCP 文件（默认 `robot_tcp_id0.txt`）|
-| `--hand-eye` | 手眼标定结果（默认 `Handeyecalib/hand_eye_result.txt`）|
+| `--hand-eye` | Eye-in-Hand 手眼标定结果（默认 `data/handeye_eye_in_hand/hand_eye_result.txt`）|
 | `--marker-id` | Marker ID，仅用于日志提示（默认 0）|
 
 配对方式：全组合 N*(N-1)/2 对（充分利用所有数据）。
@@ -704,8 +775,10 @@ intrinsic_calib/     # 内参标定 C++ 工具链
 | `intrinsic_calib/intrinsic.txt` | Tab分隔，两组相机参数 |
 | `robot_tcp.txt` | CSV：`x,y,z,rx,ry,rz`（米，度，XYZ内旋）|
 | `aruco_pose_id{N}.txt` | CSV：`x,y,z,rx,ry,rz`（米，度，XYZ内旋）|
-| `Handeyecalib/hand_eye_result.txt` | 手眼标定结果 |
-| `Handeyecalib/board_to_cam.txt` | 标定板到相机位姿 |
+| `data/handeye_eye_in_hand/hand_eye_result.txt` | Eye-in-Hand 手眼标定结果 |
+| `data/handeye_eye_in_hand/board_to_cam.txt` | Eye-in-Hand 标定板到相机位姿 |
+| `data/handeye_eye_to_hand/base_from_cam_result.txt` | Eye-to-Hand 手眼标定结果 |
+| `data/handeye_eye_to_hand/board_to_cam.txt` | Eye-to-Hand 标定板到相机位姿 |
 
 ## 坐标约定
 

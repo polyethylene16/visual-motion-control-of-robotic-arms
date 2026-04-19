@@ -179,9 +179,9 @@ def parse_args():
     parser.add_argument('--robot-driver', type=str, default=None,
                         choices=['jaka', 'modbus', 'crp', 'keba'],
                         help='机械臂驱动类型（覆盖 config/robot.yaml）')
-    parser.add_argument('--board-output', type=str, default='data/handeye/board_to_cam.txt',
+    parser.add_argument('--board-output', type=str, default='data/handeye_eye_in_hand/board_to_cam.txt',
                         help='棋盘格位姿输出文件')
-    parser.add_argument('--robot-output', type=str, default='data/handeye/robot_tcp.txt',
+    parser.add_argument('--robot-output', type=str, default='data/handeye_eye_in_hand/robot_tcp.txt',
                         help='机械臂位姿输出文件')
     parser.add_argument('--debug', action='store_true')
     return parser.parse_args()

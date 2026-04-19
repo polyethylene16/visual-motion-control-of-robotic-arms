@@ -1,7 +1,14 @@
 import unittest
 from types import SimpleNamespace
 
-from robovision.cameras.orbbec import _find_stream_profile, _parse_ob_format
+import numpy as np
+
+from robovision.cameras.orbbec import (
+    _decode_color_frame,
+    _decode_depth_frame,
+    _find_stream_profile,
+    _parse_ob_format,
+)
 from robovision.config.loader import CameraConfig, CameraStreamConfig
 
 
@@ -37,6 +44,46 @@ class _ProfileList:
 
     def get_default_video_stream_profile(self):
         return self._profiles[0]
+
+
+class _DepthFrame:
+    def __init__(self, data, width, height, scale=1.0):
+        self._data = data
+        self._width = width
+        self._height = height
+        self._scale = scale
+
+    def get_data(self):
+        return self._data
+
+    def get_width(self):
+        return self._width
+
+    def get_height(self):
+        return self._height
+
+    def get_depth_scale(self):
+        return self._scale
+
+
+class _ColorFrame:
+    def __init__(self, data, width, height, fmt):
+        self._data = data
+        self._width = width
+        self._height = height
+        self._fmt = fmt
+
+    def get_data(self):
+        return self._data
+
+    def get_width(self):
+        return self._width
+
+    def get_height(self):
+        return self._height
+
+    def get_format(self):
+        return self._fmt
 
 
 class OrbbecConfigTest(unittest.TestCase):
@@ -85,6 +132,35 @@ class OrbbecConfigTest(unittest.TestCase):
 
         self.assertEqual("sdk-mjpg", _parse_ob_format(sdk, "MJPG"))
         self.assertEqual("sdk-y16", _parse_ob_format(sdk, "Y16"))
+
+    def test_decode_depth_frame_reads_uint16_byte_buffer(self):
+        raw_depth = np.array([[100, 200], [300, 400]], dtype=np.uint16)
+        frame = _DepthFrame(raw_depth.tobytes(), width=2, height=2)
+
+        decoded = _decode_depth_frame(frame)
+
+        np.testing.assert_array_equal(raw_depth, decoded)
+        self.assertEqual(np.uint16, decoded.dtype)
+
+    def test_decode_color_frame_handles_yuyv_byte_buffer(self):
+        cv2 = __import__("cv2")
+        sdk = SimpleNamespace(
+            OBFormat=SimpleNamespace(
+                MJPG="MJPG",
+                YUYV="YUYV",
+                RGB="RGB",
+                BGR="BGR",
+                UYVY="UYVY",
+                NV12="NV12",
+            )
+        )
+        raw_yuyv = np.array([[[76, 84], [150, 255]]], dtype=np.uint8)
+        frame = _ColorFrame(raw_yuyv.tobytes(), width=2, height=1, fmt="YUYV")
+
+        decoded = _decode_color_frame(frame, sdk)
+
+        expected = cv2.cvtColor(raw_yuyv, cv2.COLOR_YUV2BGR_YUYV)
+        np.testing.assert_array_equal(expected, decoded)
 
 
 if __name__ == "__main__":

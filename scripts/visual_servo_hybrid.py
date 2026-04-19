@@ -43,7 +43,7 @@ DEFAULT_LOST_LIMIT = 10
 def parse_args():
     parser = argparse.ArgumentParser(description='视觉伺服 Stage 3：Hybrid Servo')
     parser.add_argument('--camera', type=str, default=None, help='cameras.yaml 中的相机名称')
-    parser.add_argument('--hand-eye', type=str, default='data/handeye/hand_eye_result.txt',
+    parser.add_argument('--hand-eye', type=str, default='data/handeye_eye_in_hand/hand_eye_result.txt',
                         help='手眼标定结果文件（4x4 矩阵）')
     parser.add_argument('--aruco-ref', type=str, default='data/aruco/aruco_pose_ref.txt',
                         help='参考 ArUco 位姿文件')

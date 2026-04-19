@@ -162,11 +162,11 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description='一次性到位 + 工具坐标系插入')
     parser.add_argument('--camera', type=str, default=None,
                         help='cameras.yaml 中的相机名称')
-    parser.add_argument('--hand-eye', type=str, default='data/handeye/hand_eye_result.txt',
+    parser.add_argument('--hand-eye', type=str, default='data/handeye_eye_in_hand/hand_eye_result.txt',
                         help='手眼标定结果文件（4x4 矩阵）')
     parser.add_argument('--aruco-ref', type=str, default='data/aruco/aruco_pose_ref.txt',
                         help='参考 ArUco 位姿文件')
-    parser.add_argument('--target-marker', type=int, default=0,
+    parser.add_argument('--target-marker', type=int, default=2,
                         help='ArUco Marker ID（默认 1）')
     parser.add_argument('--robot-ip', type=str, default=None,
                         help='机械臂 IP（覆盖 config/robot.yaml）')
@@ -181,7 +181,7 @@ def parse_args(argv=None):
                         help=f'最大允许旋转 deg（默认 {DEFAULT_MAX_ROT_DEG}）')
     parser.add_argument('--speed', type=int, default=DEFAULT_SPEED,
                         help=f'运动速度 %%（默认 {DEFAULT_SPEED}）')
-    parser.add_argument('--insert-cm', type=float, default=14.5,
+    parser.add_argument('--insert-cm', type=float, default=-10,
                         help='按 i 时沿 2 号工具坐标系 z 轴前进距离（cm）')
     parser.add_argument('--move-timeout', type=float, default=MOVE_TIMEOUT,
                         help=f'普通运动等待超时秒数（默认 {MOVE_TIMEOUT}）')

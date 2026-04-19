@@ -20,7 +20,7 @@ aruco:
     tcp_ref: "data/charging/charge_port_tcp_ref.txt"
 
 # ── 手眼标定 ──
-hand_eye: "data/handeye/hand_eye_result.txt"
+hand_eye: "data/handeye_eye_in_hand/hand_eye_result.txt"
 
 # ── 相机 / 机械臂 ──
 camera: "hikvision_mono"

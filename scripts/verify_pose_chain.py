@@ -16,7 +16,7 @@
     python scripts/verify_pose_chain.py \
         --aruco-file aruco_pose_id0.txt \
         --tcp-file robot_tcp_id0.txt \
-        --hand-eye Handeyecalib/hand_eye_result.txt
+        --hand-eye data/handeye_eye_in_hand/hand_eye_result.txt
 """
 
 import argparse
@@ -53,7 +53,7 @@ def parse_args():
     parser.add_argument('--tcp-file', type=str, default='data/aruco/robot_tcp_id1.txt',
                         help='机械臂 TCP 文件，与 aruco-file 行对行（毫米）')
     parser.add_argument('--hand-eye', type=str,
-                        default='data/handeye/hand_eye_result.txt',
+                        default='data/handeye_eye_in_hand/hand_eye_result.txt',
                         help='手眼标定结果文件（4x4 矩阵，cam2gripper）')
     parser.add_argument('--marker-id', type=int, default=1,
                         help='Marker ID，仅用于日志提示（默认 0）')

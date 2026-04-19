@@ -6,9 +6,9 @@
 替代手动示教器操作 + 按键保存的流程。
 
 用法：
-    python scripts/auto_handeye_collect.py               # 实际运行
-    python scripts/auto_handeye_collect.py --dry-run      # 只打印轨迹，不运动
-    python scripts/auto_handeye_collect.py --start-pose -350 750 350 -177.5 -1.6 89.5
+    python scripts/auto_handeye_collect.py --mode eye-to-hand
+    python scripts/auto_handeye_collect.py --mode eye-to-hand --dry-run
+    python scripts/auto_handeye_collect.py --mode eye-to-hand --start-pose -350 750 350 -177.5 -1.6 89.5
 
 ⚠️ 单位约定：
     - move_linear() 输入：mm, deg
@@ -31,6 +31,7 @@ import cv2
 import numpy as np
 
 from robovision.cameras import build_camera
+from robovision.calibration.hand_eye import HAND_EYE_MODES
 from robovision.config.loader import get_config
 from robovision.detection.chessboard import ChessboardDetector
 from robovision.geometry.transforms import pose_to_matrix, matrix_to_pose
@@ -222,10 +223,13 @@ def parse_args(argv=None):
     parser.add_argument('--robot-driver', type=str, default=None,
                         choices=['jaka', 'modbus', 'crp', 'keba'],
                         help='机械臂驱动类型（覆盖 config/robot.yaml）')
-    parser.add_argument('--board-output', type=str, default='data/handeye/board_to_cam.txt',
-                        help='棋盘格位姿输出文件')
-    parser.add_argument('--robot-output', type=str, default='data/handeye/robot_tcp.txt',
-                        help='机械臂位姿输出文件')
+    parser.add_argument('--mode', type=str, required=True,
+                        choices=HAND_EYE_MODES,
+                        help='标定模式：eye-in-hand 保存到 data/handeye_eye_in_hand；eye-to-hand 保存到 data/handeye_eye_to_hand')
+    parser.add_argument('--board-output', type=str, default=None,
+                        help='棋盘格位姿输出文件；不传时按 --mode 选择默认目录')
+    parser.add_argument('--robot-output', type=str, default=None,
+                        help='机械臂位姿输出文件；不传时按 --mode 选择默认目录')
     parser.add_argument('--start-pose', type=float, nargs=6, metavar=('X', 'Y', 'Z', 'RX', 'RY', 'RZ'),
                         default=None,
                         help='采样中心位姿，单位 mm/deg；不传则读取当前 TCP 作为中心')
@@ -255,6 +259,16 @@ def parse_args(argv=None):
                         help='不显示画面（SSH 无头模式）')
     parser.add_argument('--debug', action='store_true')
     return parser.parse_args(argv)
+
+
+def resolve_default_paths(args):
+    """按手眼模式补齐自动采集输出路径，避免两种模式数据混写。"""
+    default_dir = 'data/handeye_eye_in_hand' if args.mode == 'eye-in-hand' else 'data/handeye_eye_to_hand'
+    if args.board_output is None:
+        args.board_output = os.path.join(default_dir, 'board_to_cam.txt')
+    if args.robot_output is None:
+        args.robot_output = os.path.join(default_dir, 'robot_tcp.txt')
+    return args
 
 
 def dry_run(waypoints):
@@ -325,6 +339,7 @@ def move_with_display(robot, target_pose, timeout, camera=None,
 def main():
     global _stop_requested
     args = parse_args()
+    resolve_default_paths(args)
     if args.debug:
         logging.getLogger().setLevel(logging.DEBUG)
 

@@ -1,5 +1,6 @@
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -9,6 +10,8 @@ from robovision.calibration.hand_eye import (
     run_calibration,
 )
 from robovision.geometry.transforms import matrix_to_pose
+from scripts import auto_handeye_collect
+from scripts import run_handeye_calib
 from scripts.run_handeye_calib import resolve_default_paths
 
 
@@ -88,6 +91,60 @@ class HandEyeModeTest(unittest.TestCase):
         self.assertEqual("data/handeye_eye_to_hand/board_to_cam.txt", args.board)
         self.assertEqual("data/handeye_eye_to_hand/robot_tcp.txt", args.robot)
         self.assertEqual("data/handeye_eye_to_hand/base_from_cam_result.txt", args.output)
+
+    def test_run_script_defaults_keep_eye_in_hand_files_separate(self):
+        args = SimpleNamespace(
+            mode="eye-in-hand",
+            board=None,
+            robot=None,
+            output=None,
+        )
+
+        resolve_default_paths(args)
+
+        self.assertEqual("data/handeye_eye_in_hand/board_to_cam.txt", args.board)
+        self.assertEqual("data/handeye_eye_in_hand/robot_tcp.txt", args.robot)
+        self.assertEqual("data/handeye_eye_in_hand/hand_eye_result.txt", args.output)
+
+    def test_auto_collect_defaults_keep_eye_to_hand_files_separate(self):
+        args = auto_handeye_collect.parse_args(["--mode", "eye-to-hand", "--dry-run"])
+
+        auto_handeye_collect.resolve_default_paths(args)
+
+        self.assertEqual("data/handeye_eye_to_hand/board_to_cam.txt", args.board_output)
+        self.assertEqual("data/handeye_eye_to_hand/robot_tcp.txt", args.robot_output)
+
+    def test_auto_collect_defaults_keep_eye_in_hand_files_separate(self):
+        args = auto_handeye_collect.parse_args(["--mode", "eye-in-hand", "--dry-run"])
+
+        auto_handeye_collect.resolve_default_paths(args)
+
+        self.assertEqual("data/handeye_eye_in_hand/board_to_cam.txt", args.board_output)
+        self.assertEqual("data/handeye_eye_in_hand/robot_tcp.txt", args.robot_output)
+
+    def test_auto_collect_allows_explicit_output_override(self):
+        args = auto_handeye_collect.parse_args([
+            "--mode",
+            "eye-to-hand",
+            "--board-output",
+            "tmp/board.txt",
+            "--robot-output",
+            "tmp/robot.txt",
+        ])
+
+        auto_handeye_collect.resolve_default_paths(args)
+
+        self.assertEqual("tmp/board.txt", args.board_output)
+        self.assertEqual("tmp/robot.txt", args.robot_output)
+
+    def test_auto_collect_requires_mode(self):
+        with self.assertRaises(SystemExit):
+            auto_handeye_collect.parse_args(["--dry-run"])
+
+    def test_run_script_requires_mode(self):
+        with mock.patch("sys.argv", ["run_handeye_calib.py", "--no-save"]):
+            with self.assertRaises(SystemExit):
+                run_handeye_calib.parse_args()
 
 
 if __name__ == "__main__":

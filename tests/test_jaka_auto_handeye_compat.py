@@ -92,7 +92,7 @@ class AutoHandeyeDriverCapabilityTest(unittest.TestCase):
 
 class AutoHandeyeRobotSpeedTest(unittest.TestCase):
     def test_parse_args_defaults_robot_speed_to_20_percent(self):
-        args = auto_handeye_collect.parse_args([])
+        args = auto_handeye_collect.parse_args(["--mode", "eye-in-hand"])
 
         self.assertEqual(20, args.robot_speed)
 

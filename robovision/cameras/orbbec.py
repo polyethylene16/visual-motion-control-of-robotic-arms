@@ -43,6 +43,60 @@ def _find_stream_profile(profiles, width=0, height=0, fmt=None, fps=0):
     return profiles.get_default_video_stream_profile()
 
 
+def _decode_depth_frame(depth_frame):
+    """把 Orbbec depth frame 的 byte buffer 解码成 uint16 毫米深度图。"""
+    height = depth_frame.get_height()
+    width = depth_frame.get_width()
+    data = depth_frame.get_data()
+    depth_data = np.frombuffer(data, dtype=np.uint16, count=height * width).reshape(
+        height, width
+    )
+
+    depth_scale = 1.0
+    if hasattr(depth_frame, "get_depth_scale"):
+        depth_scale = float(depth_frame.get_depth_scale())
+
+    if depth_scale != 1.0:
+        depth_data = np.rint(depth_data.astype(np.float32) * depth_scale).astype(np.uint16)
+    else:
+        depth_data = depth_data.copy()
+
+    return depth_data
+
+
+def _decode_color_frame(color_frame, ob_module):
+    """把 Orbbec color frame 的 byte buffer 解码成 BGR 图像。"""
+    import cv2
+
+    height = color_frame.get_height()
+    width = color_frame.get_width()
+    color_data = np.frombuffer(color_frame.get_data(), dtype=np.uint8)
+    fmt = color_frame.get_format()
+    ob_format = ob_module.OBFormat
+
+    if fmt == ob_format.MJPG:
+        color_bgr = cv2.imdecode(color_data, cv2.IMREAD_COLOR)
+        if color_bgr is None:
+            raise ValueError("Orbbec MJPG 彩色帧解码失败")
+        return color_bgr
+    if fmt == ob_format.YUYV:
+        yuyv = color_data.reshape((height, width, 2))
+        return cv2.cvtColor(yuyv, cv2.COLOR_YUV2BGR_YUYV)
+    if fmt == ob_format.RGB:
+        rgb = color_data.reshape((height, width, 3))
+        return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    if fmt == ob_format.BGR:
+        return color_data.reshape((height, width, 3)).copy()
+    if fmt == ob_format.UYVY:
+        uyvy = color_data.reshape((height, width, 2))
+        return cv2.cvtColor(uyvy, cv2.COLOR_YUV2BGR_UYVY)
+    if fmt == ob_format.NV12:
+        nv12 = color_data.reshape((height * 3 // 2, width))
+        return cv2.cvtColor(nv12, cv2.COLOR_YUV2BGR_NV12)
+
+    raise ValueError(f"不支持的 Orbbec 彩色格式: {fmt}")
+
+
 class OrbbecCamera(CameraInterface):
     """
     奥比中光双目相机（Gemini 335LG / 335L / Femto 等）。
@@ -191,33 +245,15 @@ class OrbbecCamera(CameraInterface):
             if color_frame is None:
                 return False, None, None
 
-            import cv2
-            color_data = np.asarray(color_frame.get_data())
-
-            # 处理不同颜色格式
-            from pyorbbecsdk import OBFormat
-            fmt = color_frame.get_format()
-            if fmt == OBFormat.RGB:
-                color_bgr = cv2.cvtColor(
-                    color_data.reshape(color_frame.get_height(), color_frame.get_width(), 3),
-                    cv2.COLOR_RGB2BGR,
-                )
-            elif fmt == OBFormat.MJPG:
-                color_bgr = cv2.imdecode(color_data, cv2.IMREAD_COLOR)
-            else:
-                # BGR 或其他格式，尝试直接 reshape
-                color_bgr = color_data.reshape(
-                    color_frame.get_height(), color_frame.get_width(), 3
-                )
+            import pyorbbecsdk as ob
+            color_bgr = _decode_color_frame(color_frame, ob)
 
             # Depth
             depth_frame = frameset.get_depth_frame()
             if depth_frame is None:
                 return True, color_bgr, None
 
-            depth_data = np.asarray(depth_frame.get_data()).reshape(
-                depth_frame.get_height(), depth_frame.get_width()
-            ).astype(np.uint16)
+            depth_data = _decode_depth_frame(depth_frame)
 
             # 深度范围过滤
             depth_data[depth_data < self._min_depth_mm] = 0

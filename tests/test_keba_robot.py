@@ -278,7 +278,13 @@ class KebaConfigTest(unittest.TestCase):
         self.assertIsInstance(robot, KebaRobot)
 
     def test_auto_handeye_cli_accepts_keba_driver(self):
-        args = auto_handeye_collect.parse_args(["--robot-driver", "keba", "--dry-run"])
+        args = auto_handeye_collect.parse_args([
+            "--mode",
+            "eye-in-hand",
+            "--robot-driver",
+            "keba",
+            "--dry-run",
+        ])
 
         self.assertEqual("keba", args.robot_driver)
 
