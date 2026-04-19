@@ -115,8 +115,12 @@ def build_waypoints(center_pose,
                     z_down=DEFAULT_Z_DOWN_MM,
                     z_up=DEFAULT_Z_UP_MM,
                     rot_delta=DEFAULT_ROT_DEG,
-                    rot_z_delta=DEFAULT_ROT_Z_DEG):
+                    rot_z_delta=DEFAULT_ROT_Z_DEG,
+                    motion_frame="base"):
     """围绕中心 TCP 生成采样位姿列表。"""
+    motion_frame = str(motion_frame).lower()
+    if motion_frame not in ("base", "tool"):
+        raise ValueError(f"motion_frame must be 'base' or 'tool', got {motion_frame!r}")
     cx, cy, cz, crx, cry, crz = [float(v) for v in center_pose]
     center_T = pose_to_matrix(center_pose)
 
@@ -154,13 +158,21 @@ def build_waypoints(center_pose,
         base_pose = [cx + dx, cy + dy, cz + dz, crx, cry, crz]
         candidates = orientation_variants if idx in rotate_indices else [(0.0, 0.0, 0.0)]
         for drx, dry, drz in candidates:
-            if drx == 0.0 and dry == 0.0 and drz == 0.0:
-                pose = base_pose
+            if motion_frame == "base":
+                if drx == 0.0 and dry == 0.0 and drz == 0.0:
+                    pose = base_pose
+                else:
+                    target_T = center_T.copy()
+                    target_T[:3, 3] = [cx + dx, cy + dy, cz + dz]
+                    rot_pose = [0.0, 0.0, 0.0, crx + drx, cry + dry, crz + drz]
+                    target_T[:3, :3] = pose_to_matrix(rot_pose)[:3, :3]
+                    pose = matrix_to_pose(target_T)
             else:
-                target_T = center_T.copy()
-                target_T[:3, 3] = [cx + dx, cy + dy, cz + dz]
-                rot_pose = [0.0, 0.0, 0.0, crx + drx, cry + dry, crz + drz]
-                target_T[:3, :3] = pose_to_matrix(rot_pose)[:3, :3]
+                offset_T = np.eye(4)
+                offset_T[:3, 3] = [dx, dy, dz]
+                local_rot_T = pose_to_matrix([0.0, 0.0, 0.0, drx, dry, drz])
+                target_T = center_T @ offset_T
+                target_T[:3, :3] = center_T[:3, :3] @ local_rot_T[:3, :3]
                 pose = matrix_to_pose(target_T)
             key = _pose_key(pose)
             if key not in seen:
@@ -227,6 +239,8 @@ def parse_args(argv=None):
                         help=f'每个位置附加的小角度旋转幅度，默认 {DEFAULT_ROT_DEG:.0f} deg')
     parser.add_argument('--rot-z-delta', type=float, default=DEFAULT_ROT_Z_DEG,
                         help=f'每个位置附加的 Rz 旋转幅度，默认 {DEFAULT_ROT_Z_DEG:.0f} deg')
+    parser.add_argument('--motion-frame', choices=['base', 'tool'], default='base',
+                        help='采样偏移解释坐标系：base=基坐标，tool=中心 TCP 工具坐标（默认 base）')
     parser.add_argument('--dry-run', action='store_true',
                         help='只打印轨迹点，不实际运动')
     parser.add_argument('--robot-speed', type=int, default=DEFAULT_ROBOT_SPEED_PCT,
@@ -375,6 +389,7 @@ def main():
         z_up=args.z_up,
         rot_delta=args.rot_delta,
         rot_z_delta=args.rot_z_delta,
+        motion_frame=args.motion_frame,
     )
     waypoints = sort_waypoints_nearest(waypoints)
     logger.info("已对 %d 个 waypoints 做最近邻排序", len(waypoints))

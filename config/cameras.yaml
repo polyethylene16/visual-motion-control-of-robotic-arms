@@ -97,6 +97,20 @@ cameras:
     type: orbbec
     connection:
       device_id: 0
+    color:
+      width: 1280
+      height: 800
+      format: MJPG
+      fps: 15
+    depth:
+      width: 1280
+      height: 800
+      format: Y16
+      fps: 15
+      align_to_color: true
+      align_mode: SW_MODE
+      min_depth_mm: 100
+      max_depth_mm: 1200
     intrinsics:
       # 需要标定后替换，以下为出厂近似值
       camera_matrix:
@@ -106,10 +120,6 @@ cameras:
       dist_coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]
       width: 1280
       height: 800
-    depth:
-      align_to_color: true
-      min_depth_mm: 100
-      max_depth_mm: 600
 
   # Mech-Eye 3D 相机
   # 来源: aruco_pose_from_mech_image_folder_multi_aruco.py

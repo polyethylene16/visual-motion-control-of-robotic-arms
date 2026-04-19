@@ -67,13 +67,23 @@ def build_camera(camera_name=None, config=None) -> CameraInterface:
         )
     elif cam_cfg.type == 'orbbec':
         conn = cam_cfg.connection
-        depth_cfg = getattr(cam_cfg, 'depth', None) or {}
+        color_cfg = getattr(cam_cfg, 'color', None)
+        depth_cfg = getattr(cam_cfg, 'depth', None)
         return OrbbecCamera(
             intrinsics=intrinsics,
             device_index=conn.device_id or 0 if conn else 0,
-            align_to_color=depth_cfg.get('align_to_color', True) if isinstance(depth_cfg, dict) else True,
-            min_depth_mm=depth_cfg.get('min_depth_mm', 100) if isinstance(depth_cfg, dict) else 100,
-            max_depth_mm=depth_cfg.get('max_depth_mm', 600) if isinstance(depth_cfg, dict) else 600,
+            align_to_color=depth_cfg.align_to_color if depth_cfg else True,
+            align_mode=depth_cfg.align_mode if depth_cfg else "HW_MODE",
+            min_depth_mm=depth_cfg.min_depth_mm if depth_cfg else 100,
+            max_depth_mm=depth_cfg.max_depth_mm if depth_cfg else 600,
+            color_width=color_cfg.width if color_cfg else 0,
+            color_height=color_cfg.height if color_cfg else 0,
+            color_format=color_cfg.format if color_cfg else None,
+            color_fps=color_cfg.fps if color_cfg else 0,
+            depth_width=depth_cfg.width if depth_cfg else 0,
+            depth_height=depth_cfg.height if depth_cfg else 0,
+            depth_format=depth_cfg.format if depth_cfg else None,
+            depth_fps=depth_cfg.fps if depth_cfg else 0,
         )
     else:
         raise ValueError(f"未知相机类型: {cam_cfg.type!r}")

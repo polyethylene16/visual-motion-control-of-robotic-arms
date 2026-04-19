@@ -83,6 +83,34 @@ class CameraConnectionConfig:
 
 
 @dataclass
+class CameraStreamConfig:
+    """RGBD 相机单路流配置。"""
+    width: int = 0
+    height: int = 0
+    fps: int = 0
+    format: Optional[str] = None
+    align_to_color: bool = True
+    align_mode: str = 'HW_MODE'
+    min_depth_mm: int = 100
+    max_depth_mm: int = 600
+
+    @classmethod
+    def from_dict(cls, d: Optional[dict]) -> Optional['CameraStreamConfig']:
+        if d is None:
+            return None
+        return cls(
+            width=d.get('width', 0),
+            height=d.get('height', 0),
+            fps=d.get('fps', 0),
+            format=d.get('format'),
+            align_to_color=d.get('align_to_color', True),
+            align_mode=d.get('align_mode', 'HW_MODE'),
+            min_depth_mm=d.get('min_depth_mm', 100),
+            max_depth_mm=d.get('max_depth_mm', 600),
+        )
+
+
+@dataclass
 class CameraConfig:
     """单个相机的完整配置。"""
     name: str
@@ -90,6 +118,29 @@ class CameraConfig:
     intrinsics: CameraIntrinsicsConfig
     connection: Optional[CameraConnectionConfig] = None
     network: Optional[NetworkConfig] = None
+    color: Optional[CameraStreamConfig] = None
+    depth: Optional[CameraStreamConfig] = None
+
+    @classmethod
+    def from_dict(cls, d: dict) -> 'CameraConfig':
+        intrinsics = d['intrinsics']
+        if isinstance(intrinsics, dict):
+            intrinsics = CameraIntrinsicsConfig.from_dict(intrinsics)
+        connection = d.get('connection')
+        if isinstance(connection, dict):
+            connection = CameraConnectionConfig.from_dict(connection)
+        network = d.get('network')
+        if isinstance(network, dict):
+            network = NetworkConfig.from_dict(network)
+        return cls(
+            name=d['name'],
+            type=d['type'],
+            intrinsics=intrinsics,
+            connection=connection,
+            network=network,
+            color=CameraStreamConfig.from_dict(d.get('color')),
+            depth=CameraStreamConfig.from_dict(d.get('depth')),
+        )
 
 
 @dataclass
@@ -200,11 +251,7 @@ class Config:
             available = list(raw.keys())
             raise KeyError(f"相机 '{name}' 未在配置中找到。可用: {available}")
         d = raw[name]
-        intrinsics = CameraIntrinsicsConfig.from_dict(d['intrinsics'])
-        connection = CameraConnectionConfig.from_dict(d['connection']) if 'connection' in d else None
-        network = NetworkConfig.from_dict(d['network']) if 'network' in d else None
-        return CameraConfig(name=name, type=d['type'], intrinsics=intrinsics,
-                            connection=connection, network=network)
+        return CameraConfig.from_dict({'name': name, **d})
 
     def list_cameras(self) -> List[str]:
         """列出所有已配置的相机名称。"""

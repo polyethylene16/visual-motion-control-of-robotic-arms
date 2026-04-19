@@ -32,6 +32,11 @@ HAND_EYE_METHODS = {
 }
 
 
+EYE_IN_HAND = "eye-in-hand"
+EYE_TO_HAND = "eye-to-hand"
+HAND_EYE_MODES = (EYE_IN_HAND, EYE_TO_HAND)
+
+
 @dataclass
 class HandEyeResult:
     """手眼标定结果。"""
@@ -46,6 +51,12 @@ class HandEyeResult:
     used_indices: Optional[List[int]] = None
     all_method_results: Optional[list] = None
     refined: bool = False
+    mode: str = EYE_IN_HAND
+    transform_name: str = "cam2gripper"
+    R_gripper2base_list: Optional[list] = None
+    t_gripper2base_list: Optional[list] = None
+    R_target2cam_list: Optional[list] = None
+    t_target2cam_list: Optional[list] = None
 
     @property
     def euler_zyx_deg(self) -> np.ndarray:
@@ -78,8 +89,25 @@ class HandEyeResult:
 # 辅助函数
 # ---------------------------------------------------------------------------
 
+def _normalize_mode(mode: str) -> str:
+    mode = (mode or EYE_IN_HAND).lower().replace("_", "-")
+    if mode in ("eyeinhand", "in-hand"):
+        return EYE_IN_HAND
+    if mode in ("eyetohand", "eye-on-base", "fixed-camera", "out-hand"):
+        return EYE_TO_HAND
+    if mode not in HAND_EYE_MODES:
+        raise ValueError(f"未知手眼模式: {mode}，可选: {HAND_EYE_MODES}")
+    return mode
+
+
+def _invert_rt(R: np.ndarray, t: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    R_inv = R.T
+    t_inv = -R_inv @ t
+    return R_inv, t_inv
+
+
 def _prepare_input_lists(
-    cam_data: list, robot_data: list
+    cam_data: list, robot_data: list, mode: str = EYE_IN_HAND
 ) -> Tuple[list, list, list, list]:
     """
     将原始位姿数据转换为 OpenCV calibrateHandEye 所需的旋转矩阵/平移向量列表。
@@ -89,8 +117,12 @@ def _prepare_input_lists(
         robot_data: end2base 数据，同上
 
     Returns:
-        (R_g2b_list, t_g2b_list, R_t2c_list, t_t2c_list)
+        (R_robot_list, t_robot_list, R_t2c_list, t_t2c_list)
+
+        eye-in-hand: R_robot is gripper2base, OpenCV returns cam2gripper.
+        eye-to-hand: R_robot is base2gripper, OpenCV returns cam2base/base_from_cam.
     """
+    mode = _normalize_mode(mode)
     R_g2b_list, t_g2b_list = [], []
     R_t2c_list, t_t2c_list = [], []
 
@@ -102,6 +134,8 @@ def _prepare_input_lists(
 
         t_robot = np.array([[robot[0]], [robot[1]], [robot[2]]])
         R_robot = euler_to_rotmat(robot[3], robot[4], robot[5], order='ZYX')
+        if mode == EYE_TO_HAND:
+            R_robot, t_robot = _invert_rt(R_robot, t_robot)
         R_g2b_list.append(R_robot)
         t_g2b_list.append(t_robot)
 
@@ -121,9 +155,10 @@ def hand_eye_calibration(
     cam_data: list,
     robot_data: list,
     method: int = cv2.CALIB_HAND_EYE_TSAI,
+    mode: str = EYE_IN_HAND,
 ) -> tuple:
     """
-    手眼标定主函数（Eye-in-Hand 配置）。
+    手眼标定主函数。
 
     Args:
         cam_data: 相机数据列表，每项 [tx(mm), ty(mm), tz(mm), rx(°), ry(°), rz(°)]
@@ -138,7 +173,7 @@ def hand_eye_calibration(
          R_target2cam_list, t_target2cam_list)
     """
     R_g2b_list, t_g2b_list, R_t2c_list, t_t2c_list = _prepare_input_lists(
-        cam_data, robot_data
+        cam_data, robot_data, mode=mode
     )
     R_c2g, t_c2g = cv2.calibrateHandEye(
         R_g2b_list, t_g2b_list,
@@ -155,20 +190,26 @@ def compute_reprojection_error(
     t_gripper2base_list: list,
     R_target2cam_list: list,
     t_target2cam_list: list,
+    mode: str = EYE_IN_HAND,
 ) -> tuple:
     """
     计算手眼标定重投影误差。
 
-    原理：标定板在基座坐标系下的位置应固定不变。
-    T_base_target = T_gripper2base @ T_cam2gripper @ T_target2cam
+    eye-in-hand: 标定板在基座坐标系下的位置应固定不变。
+        T_base_target = T_gripper2base @ T_cam2gripper @ T_target2cam
+
+    eye-to-hand: 标定板固定在末端，标定板在 gripper 坐标系下的位置应固定不变。
+        T_gripper_target = T_gripper_base @ T_base_cam @ T_target2cam
 
     Returns:
         (mean_pos, std_pos, avg_error, target_positions)
         单位：毫米
     """
-    T_c2g = np.eye(4)
-    T_c2g[:3, :3] = R_cam2gripper
-    T_c2g[:3, 3:4] = t_cam2gripper
+    mode = _normalize_mode(mode)
+
+    T_result = np.eye(4)
+    T_result[:3, :3] = R_cam2gripper
+    T_result[:3, 3:4] = t_cam2gripper
 
     target_positions = []
     for R_g2b, t_g2b, R_t2c, t_t2c in zip(
@@ -183,8 +224,13 @@ def compute_reprojection_error(
         T_t2c[:3, :3] = R_t2c
         T_t2c[:3, 3:4] = t_t2c
 
-        T_base_target = T_g2b @ T_c2g @ T_t2c
-        target_positions.append(T_base_target[:3, 3])
+        if mode == EYE_IN_HAND:
+            T_base_target = T_g2b @ T_result @ T_t2c
+            target_positions.append(T_base_target[:3, 3])
+        else:
+            T_gripper2base = T_g2b
+            T_gripper_target = T_gripper2base @ T_result @ T_t2c
+            target_positions.append(T_gripper_target[:3, 3])
 
     target_positions = np.array(target_positions)
     mean_pos = np.mean(target_positions, axis=0)
@@ -204,6 +250,7 @@ def compute_per_pose_errors(
     t_gripper2base_list: list,
     R_target2cam_list: list,
     t_target2cam_list: list,
+    mode: str = EYE_IN_HAND,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     计算每个位姿的误差（与均值的欧氏距离）。
@@ -215,6 +262,7 @@ def compute_per_pose_errors(
         R_cam2gripper, t_cam2gripper,
         R_gripper2base_list, t_gripper2base_list,
         R_target2cam_list, t_target2cam_list,
+        mode=mode,
     )
     per_pose_errors = np.linalg.norm(target_positions - mean_pos, axis=1)
     return per_pose_errors, mean_pos, target_positions
@@ -227,6 +275,7 @@ def compute_per_pose_errors(
 def calibrate_all_methods(
     R_g2b_list: list, t_g2b_list: list,
     R_t2c_list: list, t_t2c_list: list,
+    mode: str = EYE_IN_HAND,
 ) -> List[dict]:
     """
     尝试所有 OpenCV 手眼标定方法，返回按误差排序的结果列表。
@@ -245,6 +294,7 @@ def calibrate_all_methods(
             )
             mean_pos, std_pos, avg_error, _ = compute_reprojection_error(
                 R_c2g, t_c2g, R_g2b_list, t_g2b_list, R_t2c_list, t_t2c_list,
+                mode=mode,
             )
             # 检查结果是否合理（旋转矩阵行列式应接近 1）
             det = np.linalg.det(R_c2g)
@@ -291,6 +341,7 @@ def calibrate_with_outlier_rejection(
     max_error_mm: float = 5.0,
     min_poses: int = 8,
     max_iterations: int = 20,
+    mode: str = EYE_IN_HAND,
 ) -> Tuple[np.ndarray, np.ndarray, List[int], List[int]]:
     """
     迭代剔除异常点后标定。
@@ -322,6 +373,7 @@ def calibrate_with_outlier_rejection(
 
         per_errors, _, _ = compute_per_pose_errors(
             R_c2g, t_c2g, R_g2b_sub, t_g2b_sub, R_t2c_sub, t_t2c_sub,
+            mode=mode,
         )
 
         worst_local_idx = int(np.argmax(per_errors))
@@ -359,6 +411,7 @@ def leave_one_out_analysis(
     R_g2b_list: list, t_g2b_list: list,
     R_t2c_list: list, t_t2c_list: list,
     method: int = cv2.CALIB_HAND_EYE_TSAI,
+    mode: str = EYE_IN_HAND,
 ) -> List[dict]:
     """
     留一法分析：依次去掉每个位姿，评估对标定结果的影响。
@@ -375,6 +428,7 @@ def leave_one_out_analysis(
     )
     _, _, baseline_error, _ = compute_reprojection_error(
         R_c2g_all, t_c2g_all, R_g2b_list, t_g2b_list, R_t2c_list, t_t2c_list,
+        mode=mode,
     )
 
     results = []
@@ -391,6 +445,7 @@ def leave_one_out_analysis(
             )
             _, _, err_without, _ = compute_reprojection_error(
                 R_c2g, t_c2g, R_g2b_sub, t_g2b_sub, R_t2c_sub, t_t2c_sub,
+                mode=mode,
             )
             delta = err_without - baseline_error
         except Exception:
@@ -416,6 +471,7 @@ def refine_hand_eye(
     t_c2g_init: np.ndarray,
     R_g2b_list: list, t_g2b_list: list,
     R_t2c_list: list, t_t2c_list: list,
+    mode: str = EYE_IN_HAND,
 ) -> Tuple[np.ndarray, np.ndarray, float, float]:
     """
     Levenberg-Marquardt 非线性精炼手眼标定结果。
@@ -446,14 +502,17 @@ def refine_hand_eye(
 
         positions = np.zeros((n, 3))
         for i in range(n):
-            T_g2b = np.eye(4)
-            T_g2b[:3, :3] = R_g2b_list[i]
-            T_g2b[:3, 3:4] = t_g2b_list[i]
+            T_robot = np.eye(4)
+            T_robot[:3, :3] = R_g2b_list[i]
+            T_robot[:3, 3:4] = t_g2b_list[i]
             T_t2c = np.eye(4)
             T_t2c[:3, :3] = R_t2c_list[i]
             T_t2c[:3, 3:4] = t_t2c_list[i]
-            T_bt = T_g2b @ T_c2g @ T_t2c
-            positions[i] = T_bt[:3, 3]
+            if _normalize_mode(mode) == EYE_IN_HAND:
+                T_fixed = T_robot @ T_c2g @ T_t2c
+            else:
+                T_fixed = T_robot @ T_c2g @ T_t2c
+            positions[i] = T_fixed[:3, 3]
 
         mean_pos = positions.mean(axis=0)
         # 残差：每个位姿的位置偏差（3*n 维）
@@ -462,6 +521,7 @@ def refine_hand_eye(
     _, _, error_before, _ = compute_reprojection_error(
         R_c2g_init, t_c2g_init,
         R_g2b_list, t_g2b_list, R_t2c_list, t_t2c_list,
+        mode=mode,
     )
 
     result = least_squares(residuals, x0, method='lm')
@@ -479,6 +539,7 @@ def refine_hand_eye(
     _, _, error_after, _ = compute_reprojection_error(
         R_refined, t_refined,
         R_g2b_list, t_g2b_list, R_t2c_list, t_t2c_list,
+        mode=mode,
     )
 
     if error_after >= error_before:
@@ -503,6 +564,7 @@ def run_calibration(
     min_poses: int = 8,
     refine: bool = False,
     method: Optional[str] = None,
+    mode: str = EYE_IN_HAND,
 ) -> HandEyeResult:
     """
     完整手眼标定流程。
@@ -519,8 +581,10 @@ def run_calibration(
         refine: 非线性优化
         method: 指定方法名（TSAI/PARK/HORAUD/ANDREFF/DANIILIDIS）
     """
+    mode = _normalize_mode(mode)
+    transform_name = "cam2gripper" if mode == EYE_IN_HAND else "base_from_cam"
     R_g2b_list, t_g2b_list, R_t2c_list, t_t2c_list = _prepare_input_lists(
-        cam_data, robot_data
+        cam_data, robot_data, mode=mode
     )
 
     # 确定使用的 OpenCV 方法
@@ -538,7 +602,7 @@ def run_calibration(
     all_method_results = None
     if compare_methods:
         all_method_results = calibrate_all_methods(
-            R_g2b_list, t_g2b_list, R_t2c_list, t_t2c_list,
+            R_g2b_list, t_g2b_list, R_t2c_list, t_t2c_list, mode=mode,
         )
         if all_method_results and not method:
             best = all_method_results[0]
@@ -554,6 +618,7 @@ def run_calibration(
         R_c2g, t_c2g, used_indices, rejected_indices = calibrate_with_outlier_rejection(
             R_g2b_list, t_g2b_list, R_t2c_list, t_t2c_list,
             method=cv_method, max_error_mm=max_error_mm, min_poses=min_poses,
+            mode=mode,
         )
         # 用剔除后的子集计算误差
         R_g2b_sub = [R_g2b_list[i] for i in used_indices]
@@ -574,17 +639,20 @@ def run_calibration(
     if refine:
         R_c2g, t_c2g, err_before, err_after = refine_hand_eye(
             R_c2g, t_c2g, R_g2b_sub, t_g2b_sub, R_t2c_sub, t_t2c_sub,
+            mode=mode,
         )
         refined = err_after < err_before
 
     # 计算最终误差（用实际使用的数据子集）
     mean_pos, std_pos, avg_error, target_positions = compute_reprojection_error(
         R_c2g, t_c2g, R_g2b_sub, t_g2b_sub, R_t2c_sub, t_t2c_sub,
+        mode=mode,
     )
 
     # 逐点误差
     per_errors, _, _ = compute_per_pose_errors(
         R_c2g, t_c2g, R_g2b_sub, t_g2b_sub, R_t2c_sub, t_t2c_sub,
+        mode=mode,
     )
 
     return HandEyeResult(
@@ -599,6 +667,12 @@ def run_calibration(
         used_indices=used_indices,
         all_method_results=all_method_results,
         refined=refined,
+        mode=mode,
+        transform_name=transform_name,
+        R_gripper2base_list=R_g2b_sub,
+        t_gripper2base_list=t_g2b_sub,
+        R_target2cam_list=R_t2c_sub,
+        t_target2cam_list=t_t2c_sub,
     )
 
 
@@ -631,7 +705,8 @@ def save_hand_eye_result(path: str, result: HandEyeResult) -> None:
     将手眼标定结果保存到文件（4x4 矩阵格式）。
     """
     T = result.to_matrix_4x4()
-    np.savetxt(path, T, fmt='%.8f')
+    header = f"mode: {result.mode}\ntransform: {result.transform_name}"
+    np.savetxt(path, T, fmt='%.8f', header=header)
     logger.info("手眼标定结果已保存到 %s", path)
 
 
@@ -647,11 +722,12 @@ def print_results(result: HandEyeResult, target_positions: Optional[np.ndarray] 
     s = result.std_pos
     lines = [
         "=" * 60,
-        "           手眼标定结果 (cam2gripper)",
+        f"           手眼标定结果 ({result.transform_name})",
         "=" * 60,
         "",
         f"  使用方法: {result.method_name}"
         + (" + 非线性优化" if result.refined else ""),
+        f"  标定模式: {result.mode}",
         "",
         "【平移向量】",
         f"  X: {t[0]:>10.2f} mm",
@@ -674,7 +750,8 @@ def print_results(result: HandEyeResult, target_positions: Optional[np.ndarray] 
         "           误差分析",
         "=" * 60,
         "",
-        "【标定板在基座下的平均位置】",
+        "【固定目标位置一致性】",
+        "  坐标系: " + ("base" if result.mode == EYE_IN_HAND else "gripper"),
         f"  平均位置: [{p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f}] mm",
         f"  位置标准差: [{s[0]:.2f}, {s[1]:.2f}, {s[2]:.2f}] mm",
         "",

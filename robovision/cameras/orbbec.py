@@ -15,6 +15,34 @@ from .base import CameraInterface, CameraIntrinsics
 logger = logging.getLogger(__name__)
 
 
+def _parse_ob_format(ob_module, name):
+    """把 YAML 中的格式名映射到 pyorbbecsdk.OBFormat 枚举。"""
+    if not name:
+        return None
+    fmt_name = str(name).upper()
+    fmt = getattr(ob_module.OBFormat, fmt_name, None)
+    if fmt is None:
+        raise ValueError(f"不支持的 Orbbec 图像格式: {name}")
+    return fmt
+
+
+def _find_stream_profile(profiles, width=0, height=0, fmt=None, fps=0):
+    """按分辨率/格式/FPS 查找 profile，找不到时回退默认 profile。"""
+    if profiles is None:
+        return None
+    if width and height:
+        for i in range(len(profiles)):
+            profile = profiles.get_stream_profile_by_index(i)
+            if profile.get_width() != width or profile.get_height() != height:
+                continue
+            if fps and profile.get_fps() != fps:
+                continue
+            if fmt is not None and profile.get_format() != fmt:
+                continue
+            return profile
+    return profiles.get_default_video_stream_profile()
+
+
 class OrbbecCamera(CameraInterface):
     """
     奥比中光双目相机（Gemini 335LG / 335L / Femto 等）。
@@ -35,14 +63,32 @@ class OrbbecCamera(CameraInterface):
         intrinsics: CameraIntrinsics,
         device_index: int = 0,
         align_to_color: bool = True,
+        align_mode: str = "HW_MODE",
         min_depth_mm: int = 100,
         max_depth_mm: int = 600,
+        color_width: int = 0,
+        color_height: int = 0,
+        color_format: Optional[str] = None,
+        color_fps: int = 0,
+        depth_width: int = 0,
+        depth_height: int = 0,
+        depth_format: Optional[str] = None,
+        depth_fps: int = 0,
     ):
         self._intrinsics = intrinsics
         self._device_index = device_index
         self._align_to_color = align_to_color
+        self._align_mode = align_mode
         self._min_depth_mm = min_depth_mm
         self._max_depth_mm = max_depth_mm
+        self._color_width = color_width
+        self._color_height = color_height
+        self._color_format = color_format
+        self._color_fps = color_fps
+        self._depth_width = depth_width
+        self._depth_height = depth_height
+        self._depth_format = depth_format
+        self._depth_fps = depth_fps
 
         self._pipeline = None
         self._config = None
@@ -52,10 +98,12 @@ class OrbbecCamera(CameraInterface):
 
     def open(self) -> None:
         try:
-            from pyorbbecsdk import (
-                Pipeline, Config, OBSensorType, OBFormat,
-                OBAlignMode, AlignFilter,
-            )
+            import pyorbbecsdk as ob
+            Pipeline = ob.Pipeline
+            Config = ob.Config
+            OBSensorType = ob.OBSensorType
+            OBAlignMode = ob.OBAlignMode
+            AlignFilter = ob.AlignFilter
         except ImportError as e:
             raise RuntimeError(
                 f"pyorbbecsdk 未安装。请参考 Orbbec SDK 文档安装: {e}"
@@ -67,21 +115,46 @@ class OrbbecCamera(CameraInterface):
 
             # 配置 Color 流
             color_profiles = self._pipeline.get_stream_profile_list(OBSensorType.COLOR_SENSOR)
-            color_profile = color_profiles.get_default_video_stream_profile()
+            color_fmt = _parse_ob_format(ob, self._color_format)
+            color_profile = _find_stream_profile(
+                color_profiles,
+                width=self._color_width,
+                height=self._color_height,
+                fmt=color_fmt,
+                fps=self._color_fps,
+            )
             self._config.enable_stream(color_profile)
 
             # 配置 Depth 流
             depth_profiles = self._pipeline.get_stream_profile_list(OBSensorType.DEPTH_SENSOR)
-            depth_profile = depth_profiles.get_default_video_stream_profile()
+            depth_fmt = _parse_ob_format(ob, self._depth_format)
+            depth_profile = _find_stream_profile(
+                depth_profiles,
+                width=self._depth_width,
+                height=self._depth_height,
+                fmt=depth_fmt,
+                fps=self._depth_fps,
+            )
             self._config.enable_stream(depth_profile)
 
-            # Depth 对齐到 Color
+            # Depth 对齐到 Color。新 SDK 支持 config.set_align_mode，旧 SDK 用 AlignFilter。
             if self._align_to_color:
-                self._align_filter = AlignFilter(OBAlignMode.HW_MODE)
+                align_enum = getattr(OBAlignMode, self._align_mode, OBAlignMode.HW_MODE)
+                if hasattr(self._config, "set_align_mode"):
+                    self._config.set_align_mode(align_enum)
+                else:
+                    self._align_filter = AlignFilter(align_enum)
 
             self._pipeline.start(self._config)
-            logger.info("Orbbec 相机已打开 (device_index=%d, align=%s)",
-                        self._device_index, self._align_to_color)
+            logger.info(
+                "Orbbec 相机已打开 (device_index=%d, color=%dx%d/%s@%s, depth=%dx%d/%s@%s, align=%s/%s)",
+                self._device_index,
+                color_profile.get_width(), color_profile.get_height(),
+                color_profile.get_format(), color_profile.get_fps(),
+                depth_profile.get_width(), depth_profile.get_height(),
+                depth_profile.get_format(), depth_profile.get_fps(),
+                self._align_to_color, self._align_mode,
+            )
 
         except Exception as e:
             self._pipeline = None

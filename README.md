@@ -18,6 +18,7 @@
 | 4K USB 相机 | V4L2 | `robovision.cameras.usb` |
 | IP 网络相机 | RTSP | `robovision.cameras.rtsp` |
 | Mech-Eye 3D 相机 | mecheye SDK | `robovision.cameras.mecheye` |
+| Orbbec 双目/RGBD 相机 | pyorbbecsdk | `robovision.cameras.orbbec` |
 
 ## 硬件环境
 
@@ -167,7 +168,8 @@ python scripts/verify_intrinsic.py --camera hikvision_normal
 
 ## 手眼标定流程
 
-**配置**：Eye-in-Hand（相机固定在机械臂末端），求解相机→末端的固定变换 `T_cam2gripper`。
+**配置**：支持 Eye-in-Hand（相机固定在机械臂末端）和 Eye-to-Hand（相机固定在外部）两种模式。
+Eye-in-Hand 求解相机→末端的固定变换 `cam2gripper`；Eye-to-Hand 求解相机→基座的固定变换 `base_from_cam`。
 **算法**：支持 OpenCV 全部 5 种闭式方法（TSAI/PARK/HORAUD/ANDREFF/DANIILIDIS），可自动选最优；支持迭代异常点剔除、Levenberg-Marquardt 非线性精炼、留一法诊断。最少需要 15 组配对姿态数据。
 
 ### 第 1 步：`collect_handeye_data.py` — 采集配对数据
@@ -191,11 +193,21 @@ python scripts/collect_handeye_data.py --camera hikvision_normal
 ### 第 2 步：`run_handeye_calib.py` — 计算标定结果
 
 ```bash
-# 基本用法（默认 TSAI 方法，与旧版行为一致）
+# 基本用法（默认 eye-in-hand + TSAI，与旧版行为一致）
 python scripts/run_handeye_calib.py
 
 # 全量优化：多方法对比 + 异常点剔除 + 非线性精炼
 python scripts/run_handeye_calib.py --full
+
+# 眼在手外：相机固定在外部，棋盘格固定在工具端
+python scripts/run_handeye_calib.py --mode eye-to-hand
+
+# 眼在手外 + 自定义数据路径
+python scripts/run_handeye_calib.py \
+    --mode eye-to-hand \
+    --board data/handeye_eye_to_hand/board_to_cam.txt \
+    --robot data/handeye_eye_to_hand/robot_tcp.txt \
+    --output data/handeye_eye_to_hand/base_from_cam_result.txt
 
 # 仅多方法对比（自动选最优）
 python scripts/run_handeye_calib.py --compare-methods
@@ -217,6 +229,7 @@ python scripts/run_handeye_calib.py \
 
 | 参数 | 说明 |
 |------|------|
+| `--mode` | 标定模式：`eye-in-hand` 输出 `cam2gripper`，`eye-to-hand` 输出 `base_from_cam` |
 | `--compare-methods` | 尝试所有 5 种方法，按误差排序，自动选最优 |
 | `--method NAME` | 指定方法（tsai/park/horaud/andreff/daniilidis）|
 | `--outlier-rejection` | 迭代剔除误差最大的位姿，直到所有点误差 < 阈值 |
@@ -240,8 +253,8 @@ python scripts/run_handeye_calib.py \
 `--loo` 用于诊断坏点：依次去掉每组数据重新标定，若去掉某点后误差显著下降（delta < -0.5 mm），说明该点是坏点。N=20 时仅需 20 次标定（每次 <1ms），完全可行。
 
 输出结果包含：
-- `cam2gripper` 平移向量（mm）和旋转矩阵（XYZ内旋欧拉角）
-- **误差分析**：用 `T_base_target = T_g2b × T_c2g × T_board2cam` 检验各姿态下棋盘格在基座坐标系的位置一致性
+- 标定外参平移向量（mm）和旋转矩阵（ZYX 内旋欧拉角）
+- **误差分析**：Eye-in-Hand 检验棋盘格在 base 坐标系下的一致性；Eye-to-Hand 检验棋盘格在 gripper 坐标系下的一致性
 - **多方法对比表**（使用 `--compare-methods` 时）：排名、方法名、误差、质量
 - **逐点误差表**：各位姿的误差，标记异常点
 - **异常点剔除摘要**（使用 `--outlier-rejection` 时）
@@ -255,7 +268,18 @@ python scripts/run_handeye_calib.py \
 | < 10 mm | 一般 |
 | ≥ 10 mm | 较差（建议重新采集）|
 
-结果保存为 `Handeyecalib/hand_eye_result.txt`（4×4 齐次变换矩阵）。
+默认保存路径按模式分开，避免两种外参混用：
+
+- Eye-in-Hand：`data/handeye/hand_eye_result.txt`，文件头标记 `transform: cam2gripper`
+- Eye-to-Hand：`data/handeye_eye_to_hand/base_from_cam_result.txt`，文件头标记 `transform: base_from_cam`
+
+`--full` 会启用多方法对比、异常点剔除和非线性精炼。若它需要剔除大量样本，或者优化后外参平移量明显不符合现场相机安装距离，即使最终一致性误差较小，也应视为数据或坐标约定存在问题，而不是直接采用该结果。
+
+Eye-to-Hand 数据约定：
+
+- `board_to_cam.txt`：棋盘格到相机的位姿 `target2cam`，单位 mm，ZYX 内旋欧拉角
+- `robot_tcp.txt`：末端到基座的位姿 `gripper2base/base_from_gripper`，单位 mm，ZYX 内旋欧拉角
+- 脚本内部会将 `gripper2base` 反成 `base2gripper` 后传给 OpenCV，并输出 `base_from_cam`
 
 ## 位姿估计流程
 
@@ -551,6 +575,12 @@ python scripts/auto_handeye_collect.py \
     --robot-driver modbus \
     --start-pose -350 750 350 -177.5 -1.6 89.5 \
     --dry-run
+
+# 沿中心 TCP 的工具坐标系生成采样点
+python scripts/auto_handeye_collect.py \
+    --camera hikvision_normal \
+    --robot-driver modbus \
+    --motion-frame tool
 ```
 
 默认采样策略：
@@ -559,6 +589,8 @@ python scripts/auto_handeye_collect.py \
 - 位置模板：中心点、6 个轴点、4 个 XY 角点、4 个补点
 - 姿态模板：原姿态、`Rx+`、`Rx-`、`Ry+`、`Rz-`
 - 总采样点数：默认 51 个
+
+`--motion-frame base` 是默认行为，偏移量按基坐标系解释。`--motion-frame tool` 时，平移偏移沿中心 TCP 的工具坐标轴解释，旋转增量也按工具局部轴构造，适合自动采集 eye-to-hand 数据时保持工具端棋盘格的局部运动方向一致。
 
 ## 精度验证
 
