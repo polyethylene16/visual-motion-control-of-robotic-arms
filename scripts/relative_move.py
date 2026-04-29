@@ -5,12 +5,12 @@
 记录两个TCP位置的相对位移，然后从任意位置应用相同的位移。
 
 工作流：
-    1. 按 '1'：记录当前位置为位置1
-    2. 按 '2'：记录当前位置为位置2，自动计算相对位移 delta = pos2 - pos1
-    3. 移动到任意位置3
-    4. 按 'a'：应用相对位移，移动到 位置3 + delta
-    5. 按 's'：保存当前相对位移到文件
-    6. 按 'l'：从文件加载相对位移
+    1. 按 '1'：记录并保存起点位置
+    2. 按 '2'：记录并保存终点位置
+    3. 按 's'：计算相对位移 delta = end - start 并保存
+    4. 移动到任意位置
+    5. 按 'a'：应用相对位移，移动到 当前位置 + delta
+    6. 按 'l'：加载之前保存的数据
 
 用法：
     python scripts/relative_move.py
@@ -48,6 +48,7 @@ MOVE_TIMEOUT = 30.0
 BASE_TOOL_ID = 0
 
 _OFFSET_FILE = "data/relative_offset.txt"
+_POSES_FILE = "data/relative_poses.txt"  # 保存 pos1 和 pos2
 
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
 _FONT_SCALE = 0.55
@@ -158,6 +159,50 @@ def load_offset_from_file(filepath):
         return None
 
 
+def save_poses_to_file(pos1, pos2, filepath):
+    """保存位置1和位置2到文件（每行6个数值：x y z rx ry rz）"""
+    os.makedirs(os.path.dirname(filepath) or '.', exist_ok=True)
+    with open(filepath, 'w') as f:
+        if pos1 is not None:
+            f.write(f"pos1: {pos1[0]:.6f} {pos1[1]:.6f} {pos1[2]:.6f} "
+                    f"{pos1[3]:.6f} {pos1[4]:.6f} {pos1[5]:.6f}\n")
+        else:
+            f.write("pos1: NONE\n")
+        if pos2 is not None:
+            f.write(f"pos2: {pos2[0]:.6f} {pos2[1]:.6f} {pos2[2]:.6f} "
+                    f"{pos2[3]:.6f} {pos2[4]:.6f} {pos2[5]:.6f}\n")
+        else:
+            f.write("pos2: NONE\n")
+    logger.info("位置1和位置2已保存到 %s", filepath)
+
+
+def load_poses_from_file(filepath):
+    """从文件加载位置1和位置2"""
+    if not os.path.isfile(filepath):
+        return None, None
+    try:
+        pos1, pos2 = None, None
+        with open(filepath, 'r') as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("pos1:"):
+                    parts = line[5:].strip().split()
+                    if parts[0] != "NONE":
+                        pos1 = [float(x) for x in parts]
+                elif line.startswith("pos2:"):
+                    parts = line[5:].strip().split()
+                    if parts[0] != "NONE":
+                        pos2 = [float(x) for x in parts]
+        if pos1 is not None:
+            logger.info("加载位置1: X=%.2f Y=%.2f Z=%.2f mm, Rx=%.2f Ry=%.2f Rz=%.2f deg", *pos1)
+        if pos2 is not None:
+            logger.info("加载位置2: X=%.2f Y=%.2f Z=%.2f mm, Rx=%.2f Ry=%.2f Rz=%.2f deg", *pos2)
+        return pos1, pos2
+    except Exception as e:
+        logger.warning("加载位置文件失败: %s", e)
+        return None, None
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description='相对位移复制工具')
     parser.add_argument('--robot-ip', type=str, default=None,
@@ -177,6 +222,8 @@ def parse_args(argv=None):
                         help=f'运动等待超时秒数（默认 {MOVE_TIMEOUT}）')
     parser.add_argument('--offset-file', type=str, default=_OFFSET_FILE,
                         help=f'相对位移保存路径（默认 {_OFFSET_FILE}）')
+    parser.add_argument('--poses-file', type=str, default=_POSES_FILE,
+                        help=f'位置1和2保存路径（默认 {_POSES_FILE}）')
     parser.add_argument('--debug', action='store_true')
     return parser.parse_args(argv)
 
@@ -226,10 +273,21 @@ def main():
     target_pose = None  # 目标位姿
     moving = False
 
-    # 尝试加载之前保存的偏移量
+    # 尝试加载之前保存的数据
     loaded_offset = load_offset_from_file(args.offset_file)
     if loaded_offset is not None:
         offset = loaded_offset
+
+    loaded_pos1, loaded_pos2 = load_poses_from_file(args.poses_file)
+    if loaded_pos1 is not None:
+        pos1 = loaded_pos1
+    if loaded_pos2 is not None:
+        pos2 = loaded_pos2
+
+    # 如果加载了pos1和pos2但没有offset，自动计算
+    if pos1 is not None and pos2 is not None and offset is None:
+        offset = compute_relative_pose(pos1, pos2)
+        logger.info("从加载的位置自动计算相对位移")
 
     win = "RelativeOffsetCopier"
     cv2.namedWindow(win, cv2.WINDOW_NORMAL)
@@ -239,11 +297,11 @@ def main():
     logger.info("相对位移复制工具已启动")
     logger.info("=" * 60)
     logger.info("按键说明:")
-    logger.info("  1 - 记录当前位置为位置1")
-    logger.info("  2 - 记录当前位置为位置2，计算相对位移")
+    logger.info("  1 - 记录并保存起点位置")
+    logger.info("  2 - 记录并保存终点位置")
+    logger.info("  s - 计算并保存相对位移 (需要先按1和2)")
     logger.info("  a - 应用相对位移 (当前位置 + delta)")
-    logger.info("  s - 保存相对位移到文件")
-    logger.info("  l - 从文件加载相对位移")
+    logger.info("  l - 加载之前保存的数据")
     logger.info("  c - 清除所有记录")
     logger.info("  q - 退出")
     logger.info("=" * 60)
@@ -275,36 +333,36 @@ def main():
                 put_text(vis, "Current: NOT CONNECTED", y, (0, 0, 255))
                 y += 50
 
-            # 位置1
+            # 位置1 (起点)
             if pos1 is not None:
-                put_text(vis, f"[1] Position 1: X={pos1[0]:.2f} Y={pos1[1]:.2f} Z={pos1[2]:.2f} mm",
+                put_text(vis, f"[1] Start: X={pos1[0]:.2f} Y={pos1[1]:.2f} Z={pos1[2]:.2f} mm",
                         y, (0, 255, 0))
                 y += 30
-                put_text(vis, f"                  Rx={pos1[3]:.2f} Ry={pos1[4]:.2f} Rz={pos1[5]:.2f} deg",
+                put_text(vis, f"         Rx={pos1[3]:.2f} Ry={pos1[4]:.2f} Rz={pos1[5]:.2f} deg",
                         y, (0, 255, 0))
                 y += 40
             else:
-                put_text(vis, "[1] Position 1: NOT SET (press 1 to record)", y, (0, 165, 255))
+                put_text(vis, "[1] Start: NOT SET (press 1 to record)", y, (0, 165, 255))
                 y += 40
 
-            # 位置2
+            # 位置2 (终点)
             if pos2 is not None:
-                put_text(vis, f"[2] Position 2: X={pos2[0]:.2f} Y={pos2[1]:.2f} Z={pos2[2]:.2f} mm",
+                put_text(vis, f"[2] End:   X={pos2[0]:.2f} Y={pos2[1]:.2f} Z={pos2[2]:.2f} mm",
                         y, (0, 255, 0))
                 y += 30
-                put_text(vis, f"                  Rx={pos2[3]:.2f} Ry={pos2[4]:.2f} Rz={pos2[5]:.2f} deg",
+                put_text(vis, f"         Rx={pos2[3]:.2f} Ry={pos2[4]:.2f} Rz={pos2[5]:.2f} deg",
                         y, (0, 255, 0))
                 y += 50
             else:
-                put_text(vis, "[2] Position 2: NOT SET (press 2 to record)", y, (0, 165, 255))
+                put_text(vis, "[2] End:   NOT SET (press 2 to record)", y, (0, 165, 255))
                 y += 50
 
             # 相对位移
             if offset is not None:
-                put_text(vis, f"[D] Delta:      dX={offset[0]:.2f} dY={offset[1]:.2f} dZ={offset[2]:.2f} mm",
+                put_text(vis, f"[D] Delta(End-Start): dX={offset[0]:.2f} dY={offset[1]:.2f} dZ={offset[2]:.2f} mm",
                         y, (255, 200, 0))
                 y += 30
-                put_text(vis, f"                  dRx={offset[3]:.2f} dRy={offset[4]:.2f} dRz={offset[5]:.2f} deg",
+                put_text(vis, f"                     dRx={offset[3]:.2f} dRy={offset[4]:.2f} dRz={offset[5]:.2f} deg",
                         y, (255, 200, 0))
                 y += 40
 
@@ -315,7 +373,7 @@ def main():
                         y, (255, 200, 0))
                 y += 40
             else:
-                put_text(vis, "[D] Delta: NOT SET (record pos1 and pos2 first)", y, (0, 165, 255))
+                put_text(vis, "[D] Delta: NOT SET (press 1, 2, then s)", y, (0, 165, 255))
                 y += 40
 
             # 目标位姿预览
@@ -335,7 +393,7 @@ def main():
 
             # 按键提示
             y = 680
-            help_text = "1=Pos1 2=Pos2 a=Apply s=Save l=Load c=Clear q=Quit"
+            help_text = "1=Start 2=End s=Calc&Save a=Apply l=Load c=Clear q=Quit"
             put_text(vis, help_text, y, (140, 140, 140))
 
             # 连接状态
@@ -353,25 +411,29 @@ def main():
                     logger.warning("无法读取当前位姿，请检查机械臂连接")
                     continue
                 pos1 = current_pose.copy()
-                logger.info("记录位置1: X=%.2f Y=%.2f Z=%.2f mm, Rx=%.2f Ry=%.2f Rz=%.2f deg", *pos1)
+                save_poses_to_file(pos1, pos2, args.poses_file)
+                logger.info("记录并保存起点(位置1): X=%.2f Y=%.2f Z=%.2f mm, Rx=%.2f Ry=%.2f Rz=%.2f deg", *pos1)
 
             elif key == ord('2'):
                 if current_pose is None:
                     logger.warning("无法读取当前位姿，请检查机械臂连接")
                     continue
-                if pos1 is None:
-                    logger.warning("请先记录位置1（按1键）")
-                    continue
                 pos2 = current_pose.copy()
-                logger.info("记录位置2: X=%.2f Y=%.2f Z=%.2f mm, Rx=%.2f Ry=%.2f Rz=%.2f deg", *pos2)
+                save_poses_to_file(pos1, pos2, args.poses_file)
+                logger.info("记录并保存终点(位置2): X=%.2f Y=%.2f Z=%.2f mm, Rx=%.2f Ry=%.2f Rz=%.2f deg", *pos2)
 
+            elif key == ord('s'):
                 # 计算相对位移
+                if pos1 is None or pos2 is None:
+                    logger.warning("请先记录起点和终点位置（按1和2）")
+                    continue
                 offset = compute_relative_pose(pos1, pos2)
                 dist_trans = np.sqrt(offset[0]**2 + offset[1]**2 + offset[2]**2)
                 dist_rot = np.sqrt(offset[3]**2 + offset[4]**2 + offset[5]**2)
-                logger.info("计算相对位移: dX=%.2f dY=%.2f dZ=%.2f mm, dRx=%.2f dRy=%.2f dRz=%.2f deg",
+                logger.info("计算并保存相对位移: dX=%.2f dY=%.2f dZ=%.2f mm, dRx=%.2f dRy=%.2f dRz=%.2f deg",
                             *offset)
                 logger.info("  总距离: %.2f mm, %.2f deg", dist_trans, dist_rot)
+                save_offset_to_file(offset, args.offset_file)
 
             elif key == ord('a'):
                 if moving:
@@ -422,16 +484,24 @@ def main():
                         logger.warning("运动超时或失败")
 
             elif key == ord('s'):
-                if offset is None:
-                    logger.warning("没有可保存的相对位移")
-                    continue
-                save_offset_to_file(offset, args.offset_file)
+                # 保存位置1、位置2、相对位移
+                if pos1 is not None or pos2 is not None:
+                    save_poses_to_file(pos1, pos2, args.poses_file)
+                if offset is not None:
+                    save_offset_to_file(offset, args.offset_file)
 
             elif key == ord('l'):
-                loaded = load_offset_from_file(args.offset_file)
-                if loaded is not None:
-                    offset = loaded
-                    logger.info("相对位移已加载")
+                # 加载之前保存的位置和相对位移
+                loaded_pos1, loaded_pos2 = load_poses_from_file(args.poses_file)
+                if loaded_pos1 is not None:
+                    pos1 = loaded_pos1
+                if loaded_pos2 is not None:
+                    pos2 = loaded_pos2
+                loaded_offset = load_offset_from_file(args.offset_file)
+                if loaded_offset is not None:
+                    offset = loaded_offset
+                if loaded_pos1 is not None or loaded_pos2 is not None or loaded_offset is not None:
+                    logger.info("数据已加载")
 
             elif key == ord('c'):
                 pos1 = None
