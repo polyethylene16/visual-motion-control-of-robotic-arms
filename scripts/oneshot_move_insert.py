@@ -54,11 +54,11 @@ logger = logging.getLogger(__name__)
 cv2.setNumThreads(1)
 cv2.setUseOptimized(True)
 
-DEFAULT_MAX_TRANS_MM = 350.0
-DEFAULT_MAX_ROT_DEG = 35.0
+DEFAULT_MAX_TRANS_MM = 400.0
+DEFAULT_MAX_ROT_DEG = 40.0
 DEFAULT_SPEED = 4
 MOVE_TIMEOUT = 30.0
-INSERT_TOOL_ID = 2
+INSERT_TOOL_ID = 0
 BASE_TOOL_ID = 0
 
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
@@ -92,6 +92,37 @@ def compute_pose_error_in_frame(T_g2b_cur, T_g2b_ref):
 
 def put_text(img, text, y, color=(200, 200, 200)):
     cv2.putText(img, text, (20, y), _FONT, _FONT_SCALE, color, _FONT_THICK)
+
+
+def load_relative_offset(filepath):
+    """从文件加载相对位移（txt 格式：dx dy dz drx dry drz）"""
+    if not os.path.isfile(filepath):
+        return None
+    try:
+        with open(filepath, 'r') as f:
+            line = f.readline().strip()
+        values = [float(x) for x in line.split()]
+        if len(values) != 6:
+            logger.warning("相对位移文件格式错误: 期望6个数值")
+            return None
+        logger.info("加载相对位移: dX=%.2f dY=%.2f dZ=%.2f mm, dRx=%.2f dRy=%.2f dRz=%.2f deg",
+                    *values)
+        return values
+    except Exception as e:
+        logger.warning("加载相对位移文件失败: %s", e)
+        return None
+
+
+def apply_relative_offset(current_pose, offset):
+    """应用相对位移到当前位姿"""
+    return [
+        current_pose[0] + offset[0],
+        current_pose[1] + offset[1],
+        current_pose[2] + offset[2],
+        current_pose[3] + offset[3],
+        current_pose[4] + offset[4],
+        current_pose[5] + offset[5],
+    ]
 
 
 def tcp_pose_to_mm(tcp_pose, robot_cfg):
@@ -166,7 +197,7 @@ def parse_args(argv=None):
                         help='手眼标定结果文件（4x4 矩阵）')
     parser.add_argument('--aruco-ref', type=str, default='data/aruco/aruco_pose_ref.txt',
                         help='参考 ArUco 位姿文件')
-    parser.add_argument('--target-marker', type=int, default=2,
+    parser.add_argument('--target-marker', type=int, default=1,
                         help='ArUco Marker ID（默认 1）')
     parser.add_argument('--robot-ip', type=str, default=None,
                         help='机械臂 IP（覆盖 config/robot.yaml）')
@@ -181,7 +212,7 @@ def parse_args(argv=None):
                         help=f'最大允许旋转 deg（默认 {DEFAULT_MAX_ROT_DEG}）')
     parser.add_argument('--speed', type=int, default=DEFAULT_SPEED,
                         help=f'运动速度 %%（默认 {DEFAULT_SPEED}）')
-    parser.add_argument('--insert-cm', type=float, default=-10,
+    parser.add_argument('--insert-cm', type=float, default=30,
                         help='按 i 时沿 2 号工具坐标系 z 轴前进距离（cm）')
     parser.add_argument('--move-timeout', type=float, default=MOVE_TIMEOUT,
                         help=f'普通运动等待超时秒数（默认 {MOVE_TIMEOUT}）')
@@ -191,6 +222,8 @@ def parse_args(argv=None):
                         help='使用 RAW 检测模式（固定 IPPE_SQUARE，且不使用时序滤波）')
     parser.add_argument('--no-temporal-filter', action='store_true',
                         help='关闭 Kalman 角点滤波和位姿时序平滑（仅影响标准检测模式）')
+    parser.add_argument('--relative-offset', type=str, default='data/relative_offset.txt',
+                        help='相对位移文件路径（用于 t 键应用相对位移）')
     parser.add_argument('--debug', action='store_true')
     return parser.parse_args(argv)
 
@@ -275,6 +308,11 @@ def main():
     ref_set = T_aruco2cam_ref is not None
     moving = False
 
+    # 加载相对位移（如果存在）
+    relative_offset = load_relative_offset(args.relative_offset)
+    if relative_offset is not None:
+        logger.info("相对位移已加载，按 t 键应用")
+
     win = f"OneShotInsert [{args.camera}] ID={target_id}"
     cv2.namedWindow(win, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(win, 1280, 720)
@@ -303,7 +341,7 @@ def main():
 
     det_thread = threading.Thread(target=_detection_loop, daemon=True)
     det_thread.start()
-    logger.info("就绪。r=设参考  m=视觉回基准位  b=回r点位  i=普通插入  f=力控插枪  o=力控拔枪  q=退出  (检测线程已启动)")
+    logger.info("就绪。r=设参考  m=视觉回基准位  b=回r点位  i=普通插入  f=力控插枪  o=力控拔枪  t=应用相对位移  q=退出  (检测线程已启动)")
 
     try:
         while True:
@@ -408,7 +446,8 @@ def main():
 
             robot_str = "Robot:ON" if robot_connected else ("Robot:OFF(dry)" if args.no_robot else "Robot:OFF")
             ref_str = "Ref:SET" if ref_set else "Ref:NONE"
-            status = f"ONESHOT+INSERT | {ref_str} | {robot_str} | r=Ref m=Move b=Back i=Insert f=ForceIn o=ForceOut q=Quit"
+            offset_str = "Offset:OK" if relative_offset is not None else "Offset:NONE"
+            status = f"ONESHOT+INSERT | {ref_str} | {offset_str} | {robot_str} | r=Ref m=Move b=Back i=Insert f=ForceIn o=ForceOut t=RelOffset q=Quit"
             put_text(vis, status, h_disp - 15, (140, 140, 140))
 
             cv2.imshow(win, vis)
@@ -600,6 +639,58 @@ def main():
                     displace_target=args.force_retract_target,
                 )
                 moving = False
+
+            elif key == ord('t'):
+                if moving:
+                    logger.warning("运动中，请等待完成")
+                    continue
+                if relative_offset is None:
+                    # 尝试重新加载
+                    relative_offset = load_relative_offset(args.relative_offset)
+                    if relative_offset is None:
+                        logger.warning("相对位移文件不存在或格式错误: %s", args.relative_offset)
+                        logger.info("请先用 relative_move.py 生成相对位移文件")
+                        continue
+                if T_g2b_cur is None:
+                    logger.warning("无法读取当前位姿，请检查机械臂连接")
+                    continue
+
+                # 计算目标位姿
+                current_pose_vec = matrix_to_pose(T_g2b_cur)
+                target_pose = apply_relative_offset(current_pose_vec, relative_offset)
+
+                # 计算运动距离
+                trans_dist = np.linalg.norm(T_g2b_cur[:3, 3] - np.array(target_pose[:3]))
+                rot_delta = np.linalg.inv(T_g2b_cur[:3, :3]) @ pose_to_matrix(target_pose)[:3, :3]
+                # 简单估算旋转角度
+                rot_dist = rotation_angle_deg(np.eye(3), rot_delta)
+
+                logger.info("应用相对位移:")
+                logger.info("  当前: X=%.2f Y=%.2f Z=%.2f mm, Rx=%.2f Ry=%.2f Rz=%.2f deg", *current_pose_vec)
+                logger.info("  增量: dX=%.2f dY=%.2f dZ=%.2f mm, dRx=%.2f dRy=%.2f dRz=%.2f deg", *relative_offset)
+                logger.info("  目标: X=%.2f Y=%.2f Z=%.2f mm, Rx=%.2f Ry=%.2f Rz=%.2f deg", *target_pose)
+                logger.info("  距离: 平移=%.2f mm, 旋转=%.2f deg", trans_dist, rot_dist)
+
+                safe, reason = check_oneshot_safety(
+                    trans_dist, rot_dist, args.max_trans, args.max_rot)
+                if not safe:
+                    logger.warning(reason)
+                    continue
+
+                if args.no_robot:
+                    logger.info("[DRY RUN] 不执行相对位移运动")
+                else:
+                    if not ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(法兰)"):
+                        continue
+                    moving = True
+                    ok = execute_move(robot, target_pose, timeout=args.move_timeout)
+                    moving = False
+                    if ok:
+                        logger.info("相对位移运动完成")
+                        new_tcp = get_robot_tcp_pose_mm(robot, robot_cfg)
+                        if new_tcp is not None:
+                            logger.info("  实际: X=%.2f Y=%.2f Z=%.2f mm, Rx=%.2f Ry=%.2f Rz=%.2f deg",
+                                        *new_tcp)
 
     finally:
         stop_event.set()
