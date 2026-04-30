@@ -10,6 +10,7 @@ CRP 机械臂接口 | CRP Robot Interface (CrobotpOS SDK)
 import logging
 import os
 import sys
+import time
 from typing import Optional, Tuple
 
 from robovision.robot.base import RobotBase
@@ -47,14 +48,26 @@ class CRPRobot(RobotBase):
         self._disable_hardware = disable_hardware
         self._robot = None  # crp_robot.Robot 实例
         self._connected = False
+        self._guidance_program_name = "guidanceInst.pro"
+        self._guidance_program_search_paths = [
+            os.path.join(project_root, "third_party", "crp_robot_sdk", "data", "guidanceInst.pro"),
+        ]
+        self._guidance_program_local_path = self._guidance_program_search_paths[0]
+        self._instruction_speed_mmps = 100.0
+        self._instruction_pl = 1.0
+        self._instruction_acc = 1
+        self._instruction_dec = 1
 
     def _ensure_robot(self):
         """延迟导入 crp_robot 并创建 Robot 实例。"""
         if self._robot is None:
-            if self._sdk_path not in sys.path:
-                sys.path.insert(0, self._sdk_path)
+            self._ensure_sdk_path()
             from crp_robot import Robot
             self._robot = Robot(self._so_path)
+
+    def _ensure_sdk_path(self):
+        if self._sdk_path not in sys.path:
+            sys.path.insert(0, self._sdk_path)
 
     def connect(self) -> bool:
         """连接机械臂并使能伺服，返回是否成功。"""
@@ -115,9 +128,160 @@ class CRPRobot(RobotBase):
         return self._connected
 
     def move_and_wait(self, target, timeout: float = 30.0) -> bool:
-        """直线运动并等待完成（CRP SDK 尚未接入，留空实现）。"""
-        logger.warning("CRPRobot.move_and_wait 尚未实现")
+        """直线运动到目标位姿并等待完成。"""
+        ret = self.move_linear(target)
+        if ret != 0:
+            return False
+
+        start = time.time()
+        while time.time() - start < timeout:
+            if self.get_status() == 0:
+                return True
+            time.sleep(0.05)
+
+        logger.warning("CRP 机械臂 move_and_wait 超时 (%.1fs)", timeout)
         return False
+
+    def move_linear(self, target) -> int:
+        """通过 CRP instruction guidance 发送非阻塞直线运动指令，target 单位为 mm/deg。"""
+        if not self._connected or self._robot is None:
+            logger.warning("CRP 机械臂未连接，无法执行 move_linear")
+            return -1
+
+        try:
+            self._ensure_sdk_path()
+            from crp_robot import MotionParam, MoveStrategy, MotionType, RobotMode, RobotPosition
+
+            cart_target = RobotPosition(
+                x=float(target.x),
+                y=float(target.y),
+                z=float(target.z),
+                Rx=float(target.rx),
+                Ry=float(target.ry),
+                Rz=float(target.rz),
+            )
+
+            if not self._robot.motion.is_available():
+                logger.warning("CRP motion service 不可用")
+                return -1
+
+            if not self._prepare_instruction_motion(RobotMode):
+                return -1
+
+            if not self._ensure_guidance_program_uploaded():
+                return -1
+
+            if not self._robot.start_program(self._guidance_program_name, line=0):
+                logger.warning("CRP guidance program 启动失败: %s", self._guidance_program_name)
+                return -1
+
+            ready_deadline = time.time() + 5.0
+            while time.time() < ready_deadline:
+                if self._robot.motion.is_ready(MotionType.Instruction):
+                    break
+                time.sleep(0.05)
+            else:
+                logger.warning("CRP instruction motion 未进入 ready 状态")
+                return -1
+
+            motion_param = MotionParam(
+                speed=self._instruction_speed_mmps,
+                pl=self._instruction_pl,
+                smooth=0,
+                acc=self._instruction_acc,
+                dec=self._instruction_dec,
+            )
+            if not self._robot.motion.move_l(0, cart_target, motion_param, MoveStrategy.DistanceFirst):
+                logger.warning("CRP instruction move_l 下发失败")
+                return -1
+            if not self._robot.motion.finalize(MotionType.Instruction):
+                logger.warning("CRP instruction finalize 失败")
+                return -1
+            return 0
+        except Exception as e:
+            logger.warning("CRP move_linear 异常: %s", e)
+            return -1
+
+    def get_status(self) -> int:
+        """统一运动状态：0=空闲/到位，1=忙碌。"""
+        if not self._connected or self._robot is None:
+            return 1
+        try:
+            return 1 if self._robot.is_moving() else 0
+        except Exception as e:
+            logger.debug("CRP get_status 异常: %s", e)
+            return 1
+
+    def set_speed(self, speed_pct: int) -> int:
+        """设置控制器速度比例 0~100%。"""
+        if not self._connected or self._robot is None:
+            logger.warning("CRP 机械臂未连接，无法设置速度")
+            return -1
+
+        speed_pct = max(0, min(100, int(speed_pct)))
+        try:
+            return 0 if self._robot.set_speed_ratio(speed_pct) else -1
+        except Exception as e:
+            logger.warning("CRP set_speed 异常: %s", e)
+            return -1
+
+    def _prepare_instruction_motion(self, robot_mode_enum) -> bool:
+        try:
+            get_work_mode = getattr(self._robot, "get_work_mode", None)
+            if callable(get_work_mode):
+                get_work_mode()
+        except Exception as e:
+            logger.debug("读取 CRP work mode 异常: %s", e)
+
+        if not self._robot.set_work_mode(robot_mode_enum.Playing):
+            logger.warning("CRP 设置 Playing 模式失败")
+            return False
+
+        try:
+            has_error = bool(self._robot.has_error())
+        except Exception as e:
+            logger.debug("读取 CRP error 状态异常: %s", e)
+            has_error = False
+
+        if has_error:
+            if self._robot.has_emergency_error():
+                logger.warning("CRP 机械臂存在紧急错误，请先在控制器侧清除")
+                return False
+            if not self._robot.clear_error():
+                logger.warning("CRP 机械臂清错失败")
+                return False
+
+        if not self._robot.is_servo_on():
+            if not self._robot.servo_on():
+                logger.warning("CRP 机械臂伺服上电失败")
+                return False
+        return True
+
+    def _resolve_guidance_program_local_path(self) -> Optional[str]:
+        for path in self._guidance_program_search_paths:
+            if os.path.exists(path):
+                return path
+        return None
+
+    def _ensure_guidance_program_uploaded(self) -> bool:
+        try:
+            if self._robot.file.exists(self._guidance_program_name):
+                return True
+            local_path = self._resolve_guidance_program_local_path()
+            if local_path is None:
+                logger.warning("本地 guidance program 不存在: %s", self._guidance_program_search_paths)
+                return False
+            self._guidance_program_local_path = local_path
+            ok = self._robot.file.upload(
+                local_path,
+                self._guidance_program_name,
+            )
+            if not ok:
+                logger.warning("上传 guidance program 失败: %s", local_path)
+            return bool(ok)
+        except Exception as e:
+            logger.warning("准备 guidance program 异常: %s", e)
+            return False
 
     # ——— 扩展方法（仅 CRP 臂有） ———
 
