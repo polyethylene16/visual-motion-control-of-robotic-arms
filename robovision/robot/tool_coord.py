@@ -7,6 +7,8 @@
 import logging
 import time
 
+from robovision.robot.base import RobotBase
+
 logger = logging.getLogger(__name__)
 
 TOOL_SWITCH_TIMEOUT = 2.0
@@ -42,6 +44,20 @@ def set_tool_id(robot, tool_id, label=None):
     return ok
 
 
+def _has_real_tool_method(robot, method_name):
+    """Return whether robot really overrides the RobotBase tool API method."""
+    if robot is None:
+        return False
+
+    bound = getattr(robot, method_name, None)
+    if not callable(bound):
+        return False
+
+    impl = getattr(type(robot), method_name, None)
+    base_impl = getattr(RobotBase, method_name, None)
+    return impl is not None and impl is not base_impl
+
+
 def ensure_tool_id(robot, tool_id, label=None,
                    timeout=TOOL_SWITCH_TIMEOUT,
                    settle_sec=TOOL_SWITCH_SETTLE_SEC):
@@ -53,19 +69,11 @@ def ensure_tool_id(robot, tool_id, label=None,
     if robot is None:
         return False
     # 检查机器人是否支持工具坐标系切换
-    has_set = hasattr(robot, 'set_tool_id')
-    has_get = hasattr(robot, 'get_tool_id')
-    if not has_set and not has_get:
-        # 机器人完全不支持工具坐标系，跳过
+    has_set = _has_real_tool_method(robot, 'set_tool_id')
+    has_get = _has_real_tool_method(robot, 'get_tool_id')
+    if not has_set:
+        # 机器人未实现真实的工具切换接口，跳过
         return True
-
-    # 先测试 set_tool_id 是否真的有效
-    if has_set:
-        test_id = robot.get_tool_id() if has_get else tool_id
-        test_ret = robot.set_tool_id(test_id if test_id is not None else tool_id)
-        if test_ret not in (0, True):  # 返回非成功值
-            logger.info("机器人声明不支持工具坐标系切换（ret=%s），跳过", test_ret)
-            return True
 
     if not set_tool_id(robot, tool_id, label=label):
         return False
