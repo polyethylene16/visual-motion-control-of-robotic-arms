@@ -4,6 +4,7 @@ from unittest import mock
 
 from robovision.robot.crp import CRPRobot
 from scripts import auto_handeye_collect
+from third_party.crp_robot_sdk.crp_robot._enums import MotionType, ProgramStatus
 
 
 class _FakeCRPSDKRobot:
@@ -24,6 +25,7 @@ class _FakeCRPSDKRobot:
         self.clear_error_calls = 0
         self.servo_on_calls = 0
         self.start_program_calls = []
+        self.resume_program_calls = []
         self.upload_calls = []
         self.move_l_calls = []
         self.finalize_calls = []
@@ -33,6 +35,8 @@ class _FakeCRPSDKRobot:
         self.has_error_ret = False
         self.has_emergency_error_ret = False
         self.is_servo_on_ret = True
+        self.program_status = ProgramStatus.Stop
+        self.program_path = None
 
     def _file_exists(self, path):
         return self.program_uploaded and path == "guidanceInst.pro"
@@ -82,6 +86,16 @@ class _FakeCRPSDKRobot:
         self.start_program_calls.append((program, line))
         return True
 
+    def resume_program(self, program):
+        self.resume_program_calls.append(program)
+        return True
+
+    def get_program_status(self):
+        return self.program_status
+
+    def get_program_path(self):
+        return self.program_path
+
     def is_moving(self):
         return self.is_moving_ret
 
@@ -108,7 +122,7 @@ class CRPRobotCompatTest(unittest.TestCase):
         ret = robot.move_linear(target)
 
         self.assertEqual(0, ret)
-        self.assertEqual([("guidanceInst.pro", 0)], robot._robot.start_program_calls)
+        self.assertEqual([("guidanceInst.pro", 1)], robot._robot.start_program_calls)
         self.assertEqual([(robot._guidance_program_local_path, "guidanceInst.pro")], robot._robot.upload_calls)
         [(index, move_target, param, strategy)] = robot._robot.move_l_calls
         self.assertEqual(0, index)
@@ -123,6 +137,52 @@ class CRPRobotCompatTest(unittest.TestCase):
         self.assertEqual(1, param.dec)
         self.assertEqual(1.0, param.pl)
         self.assertEqual(1, len(robot._robot.finalize_calls))
+
+    def test_move_linear_resumes_guidance_program_when_paused(self):
+        robot = self._make_robot()
+        robot._robot.program_uploaded = True
+        robot._robot.program_status = ProgramStatus.Pause
+        target = types.SimpleNamespace(x=1.0, y=2.0, z=3.0, rx=4.0, ry=5.0, rz=6.0)
+
+        ret = robot.move_linear(target)
+
+        self.assertEqual(0, ret)
+        self.assertEqual([], robot._robot.start_program_calls)
+        self.assertEqual(["guidanceInst.pro"], robot._robot.resume_program_calls)
+
+    def test_move_linear_skips_program_restart_when_guidance_program_already_running(self):
+        robot = self._make_robot()
+        robot._robot.program_uploaded = True
+        robot._robot.program_status = ProgramStatus.Running
+        robot._robot.program_path = "guidanceInst.pro"
+        target = types.SimpleNamespace(x=1.0, y=2.0, z=3.0, rx=4.0, ry=5.0, rz=6.0)
+
+        ret = robot.move_linear(target)
+
+        self.assertEqual(0, ret)
+        self.assertEqual([], robot._robot.start_program_calls)
+        self.assertEqual([], robot._robot.resume_program_calls)
+
+    def test_build_instruction_motion_param_uses_internal_defaults(self):
+        robot = self._make_robot()
+
+        param = robot._build_instruction_motion_param()
+
+        self.assertEqual(100.0, param.speed)
+        self.assertEqual(1.0, param.pl)
+        self.assertEqual(0, param.smooth)
+        self.assertEqual(1, param.acc)
+        self.assertEqual(1, param.dec)
+
+    def test_move_linear_finalize_uses_instruction_motion_type(self):
+        robot = self._make_robot()
+        robot._robot.program_uploaded = True
+        target = types.SimpleNamespace(x=1.0, y=2.0, z=3.0, rx=4.0, ry=5.0, rz=6.0)
+
+        ret = robot.move_linear(target)
+
+        self.assertEqual(0, ret)
+        self.assertEqual([MotionType.Instruction], robot._robot.finalize_calls)
 
     def test_get_status_maps_sdk_motion_state_to_common_idle_busy_values(self):
         robot = self._make_robot()

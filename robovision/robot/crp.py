@@ -14,8 +14,12 @@ import time
 from typing import Optional, Tuple
 
 from robovision.robot.base import RobotBase
+from third_party.crp_robot_sdk.crp_robot._enums import ProgramStatus
 
 logger = logging.getLogger(__name__)
+
+GUIDANCE_PROGRAM_START_LINE = 1
+INSTRUCTION_READY_TIMEOUT_SEC = 5.0
 
 
 class CRPRobot(RobotBase):
@@ -171,26 +175,22 @@ class CRPRobot(RobotBase):
             if not self._ensure_guidance_program_uploaded():
                 return -1
 
-            if not self._robot.start_program(self._guidance_program_name, line=0):
-                logger.warning("CRP guidance program 启动失败: %s", self._guidance_program_name)
+            if not self._ensure_instruction_program_ready():
                 return -1
 
-            ready_deadline = time.time() + 5.0
+            ready_deadline = time.time() + INSTRUCTION_READY_TIMEOUT_SEC
             while time.time() < ready_deadline:
                 if self._robot.motion.is_ready(MotionType.Instruction):
                     break
                 time.sleep(0.05)
             else:
-                logger.warning("CRP instruction motion 未进入 ready 状态")
+                logger.warning(
+                    "CRP instruction motion 未在 %.1fs 内进入 ready 状态",
+                    INSTRUCTION_READY_TIMEOUT_SEC,
+                )
                 return -1
 
-            motion_param = MotionParam(
-                speed=self._instruction_speed_mmps,
-                pl=self._instruction_pl,
-                smooth=0,
-                acc=self._instruction_acc,
-                dec=self._instruction_dec,
-            )
+            motion_param = self._build_instruction_motion_param(MotionParam)
             if not self._robot.motion.move_l(0, cart_target, motion_param, MoveStrategy.DistanceFirst):
                 logger.warning("CRP instruction move_l 下发失败")
                 return -1
@@ -255,6 +255,54 @@ class CRPRobot(RobotBase):
             if not self._robot.servo_on():
                 logger.warning("CRP 机械臂伺服上电失败")
                 return False
+        return True
+
+    def _build_instruction_motion_param(self, motion_param_cls=None):
+        """构造 instruction guidance 使用的固定运动参数。"""
+        if motion_param_cls is None:
+            try:
+                from crp_robot import MotionParam as motion_param_cls
+            except ModuleNotFoundError:
+                from third_party.crp_robot_sdk.crp_robot._types import MotionParam as motion_param_cls
+        return motion_param_cls(
+            speed=self._instruction_speed_mmps,
+            pl=self._instruction_pl,
+            smooth=0,
+            acc=self._instruction_acc,
+            dec=self._instruction_dec,
+        )
+
+    def _ensure_instruction_program_ready(self) -> bool:
+        """确保 guidance instruction 程序处于可接收指令的运行态。"""
+        try:
+            status = self._robot.get_program_status()
+        except Exception as exc:
+            logger.debug("读取 CRP 程序状态异常: %s", exc)
+            status = None
+
+        try:
+            program_path = self._robot.get_program_path()
+        except Exception as exc:
+            logger.debug("读取 CRP 程序路径异常: %s", exc)
+            program_path = None
+
+        program_name = os.path.basename(program_path) if program_path else None
+
+        if status == ProgramStatus.Running and program_name == self._guidance_program_name:
+            return True
+
+        if status == ProgramStatus.Pause and program_name in (None, self._guidance_program_name):
+            if self._robot.resume_program(self._guidance_program_name):
+                return True
+            logger.warning("CRP guidance program 恢复失败: %s", self._guidance_program_name)
+            return False
+
+        if not self._robot.start_program(
+            self._guidance_program_name,
+            line=GUIDANCE_PROGRAM_START_LINE,
+        ):
+            logger.warning("CRP guidance program 启动失败: %s", self._guidance_program_name)
+            return False
         return True
 
     def _resolve_guidance_program_local_path(self) -> Optional[str]:
