@@ -52,6 +52,9 @@ def _configure(lib: ctypes.CDLL) -> None:
     lib.crp_connect.argtypes      = [c_void_p, c_char_p, c_bool];   lib.crp_connect.restype      = c_bool
     lib.crp_disconnect.argtypes   = _b1;                             lib.crp_disconnect.restype   = c_bool
     lib.crp_is_connected.argtypes = _b1;                             lib.crp_is_connected.restype = c_bool
+    lib.crp_get_robot_service_ptr.argtypes = _b1;                    lib.crp_get_robot_service_ptr.restype = c_void_p
+    lib.crp_get_motion_service_ptr.argtypes = _b1;                   lib.crp_get_motion_service_ptr.restype = c_void_p
+    lib.crp_get_file_service_ptr.argtypes = _b1;                     lib.crp_get_file_service_ptr.restype = c_void_p
     lib.crp_servo_on.argtypes     = _b1;                             lib.crp_servo_on.restype     = c_bool
     lib.crp_servo_off.argtypes    = _b1;                             lib.crp_servo_off.restype    = c_bool
     lib.crp_is_servo_on.argtypes  = _b1;                             lib.crp_is_servo_on.restype  = c_bool

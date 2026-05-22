@@ -119,6 +119,21 @@ bool crp_is_connected(void* ctx) {
     return bc && bc->robot && bc->robot->isConnected();
 }
 
+void* crp_get_robot_service_ptr(void* ctx) {
+    auto* bc = BC(ctx);
+    return bc ? static_cast<void*>(bc->robot) : nullptr;
+}
+
+void* crp_get_motion_service_ptr(void* ctx) {
+    auto* bc = BC(ctx);
+    return bc ? static_cast<void*>(bc->motion) : nullptr;
+}
+
+void* crp_get_file_service_ptr(void* ctx) {
+    auto* bc = BC(ctx);
+    return bc ? static_cast<void*>(bc->file) : nullptr;
+}
+
 bool crp_servo_on(void* ctx) {
     auto* bc = BC(ctx);
     return bc && bc->robot && bc->robot->servoPowerOn();

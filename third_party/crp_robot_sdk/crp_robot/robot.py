@@ -108,6 +108,17 @@ class Robot:
     def is_connected(self) -> bool:
         return bool(self._lib.crp_is_connected(self._ctx))
 
+    @property
+    def raw_ctx(self):
+        return self._ctx
+
+    def get_service_ptrs(self):
+        return {
+            "robot": self._lib.crp_get_robot_service_ptr(self._ctx),
+            "motion": self._lib.crp_get_motion_service_ptr(self._ctx),
+            "file": self._lib.crp_get_file_service_ptr(self._ctx),
+        }
+
     # ── Servo power ───────────────────────────────────────────────────────────
 
     def servo_on(self) -> bool:
