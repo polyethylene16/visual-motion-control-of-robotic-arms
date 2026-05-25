@@ -18,6 +18,10 @@ from third_party.crp_robot_sdk.crp_robot._enums import MotionType, MoveStrategy,
 
 logger = logging.getLogger("BridgeCRobotAdapter")
 
+_POLL_INTERVAL_S = 0.05
+_INSTRUCTION_READY_TIMEOUT_S = 10.0
+_MOTION_COMPLETE_TIMEOUT_S = 60.0
+
 
 class BridgeCRobotAdapter:
     def __init__(self, ip: str, so_path: str):
@@ -27,7 +31,7 @@ class BridgeCRobotAdapter:
         self._connected = False
 
         self.a_list = [0, 621.899, 559.067, 0, 0, 0]
-        self.d_list = [0, 0, 0, -160.949, 119.425, 115.0]
+        self.d_list = [0, 0, 0, -165.124, 119.425, 115.0]
         self.alpha_deg_list = [90, 0, 0, 90, 90, 0]
         self.offset_deg_list = [0, 0, -90, 90, -90, 0]
 
@@ -50,6 +54,13 @@ class BridgeCRobotAdapter:
         self.bridge_robot.set_work_mode(RobotMode.Playing)
         if self.bridge_robot.has_error():
             if self.bridge_robot.has_emergency_error():
+                errors = []
+                try:
+                    errors = self.bridge_robot.get_errors()
+                except Exception as exc:
+                    logger.error("get_errors failed while handling emergency error: %s", exc)
+                if errors:
+                    raise RuntimeError(f"robot has emergency error: {errors}")
                 raise RuntimeError("robot has emergency error")
             self.bridge_robot.clear_error()
         if not self.bridge_robot.is_servo_on():
@@ -64,8 +75,18 @@ class BridgeCRobotAdapter:
         elif status == ProgramStatus.Pause:
             if not self.bridge_robot.resume_program("guidanceInst.pro"):
                 raise RuntimeError("resume guidanceInst.pro failed")
+        start = time.time()
         while not self.bridge_robot.motion.is_ready(MotionType.Instruction):
-            time.sleep(0.05)
+            if time.time() - start > _INSTRUCTION_READY_TIMEOUT_S:
+                raise TimeoutError("waiting for instruction motion ready timed out")
+            time.sleep(_POLL_INTERVAL_S)
+
+    def _wait_for_motion_complete(self, timeout: float = _MOTION_COMPLETE_TIMEOUT_S) -> None:
+        start = time.time()
+        while self.is_moving():
+            if time.time() - start > timeout:
+                raise TimeoutError("waiting for robot motion complete timed out")
+            time.sleep(_POLL_INTERVAL_S)
 
     def set_speed(self, speed_pct: int) -> bool:
         return self.bridge_robot.set_speed_ratio(speed_pct)
@@ -83,7 +104,15 @@ class BridgeCRobotAdapter:
             joints = self.bridge_robot.get_joint()
             return [round(v, 3) for v in joints.body]
         except Exception as exc:
-            logger.error("get_joint_pose failed: %s", exc)
+            logger.warning("get_joint_pose first attempt failed: %s", exc)
+
+        try:
+            self._ensure_ready_for_motion()
+            time.sleep(_POLL_INTERVAL_S)
+            joints = self.bridge_robot.get_joint()
+            return [round(v, 3) for v in joints.body]
+        except Exception as exc:
+            logger.error("get_joint_pose failed after retry: %s", exc)
             return None
 
     def is_moving(self) -> bool:
@@ -109,6 +138,7 @@ class BridgeCRobotAdapter:
                 return 0
             if end:
                 self.bridge_robot.motion.finalize(MotionType.Instruction)
+                self._wait_for_motion_complete()
             return 1
         except Exception as exc:
             logger.error("move_linear failed: %s", exc)
@@ -129,6 +159,7 @@ class BridgeCRobotAdapter:
                 return 0
             if end:
                 self.bridge_robot.motion.finalize(MotionType.Instruction)
+                self._wait_for_motion_complete()
             return 1
         except Exception as exc:
             logger.error("move_joint failed: %s", exc)
@@ -150,6 +181,7 @@ class BridgeCRobotAdapter:
                     return 0
             if end:
                 self.bridge_robot.motion.finalize(MotionType.Instruction)
+                self._wait_for_motion_complete()
             return 1
         except Exception as exc:
             logger.error("move_by_pose_list failed: %s", exc)
@@ -168,6 +200,7 @@ class BridgeCRobotAdapter:
                 if not ok:
                     return 0
             self.bridge_robot.motion.finalize(MotionType.Instruction)
+            self._wait_for_motion_complete()
             return 1
         except Exception as exc:
             logger.error("move_by_joint_list failed: %s", exc)
@@ -237,14 +270,59 @@ class BridgeCRobotAdapter:
 
     def inverse_kinematics(self, target_pose: List[float], initial_joints: Optional[List[float]] = None,
                            representation: str = 'euler', max_iter: int = 200, tol: float = 1e-6) -> List[float]:
-        cfg = [0, 0, 0, 0]
-        target = RobotPosition(
-            x=target_pose[0], y=target_pose[1], z=target_pose[2],
-            Rx=target_pose[3], Ry=target_pose[4], Rz=target_pose[5],
-            cfg=cfg,
-        )
-        try:
-            joints = self.bridge_robot.model.pos2joint(target)
-            return list(joints.body)
-        except Exception:
-            return initial_joints or [0.0] * 6
+        joint_count = len(self.a_list)
+        if initial_joints is None:
+            joints = np.zeros(joint_count)
+        else:
+            joints = np.array(initial_joints, dtype=float)
+
+        target_pos = np.array(target_pose[:3], dtype=float)
+        if representation == 'euler':
+            rx, ry, rz = target_pose[3], target_pose[4], target_pose[5]
+            target_rot = R.from_euler('ZYX', [rz, ry, rx], degrees=True).as_matrix()
+        elif representation == 'rotvec':
+            target_rot = R.from_rotvec(target_pose[3:6], degrees=True).as_matrix()
+        else:
+            raise ValueError(f'Unsupported representation: {representation}')
+
+        for _ in range(max_iter):
+            transform = np.eye(4)
+            transform_list = []
+            for i in range(joint_count):
+                transform = transform @ self.dh_transform(
+                    self.a_list[i],
+                    np.deg2rad(self.alpha_deg_list[i]),
+                    self.d_list[i],
+                    np.deg2rad(joints[i]) + np.deg2rad(self.offset_deg_list[i]),
+                )
+                transform_list.append(transform.copy())
+
+            current_pos = transform[:3, 3]
+            current_rot = transform[:3, :3]
+
+            err_pos = target_pos - current_pos
+            rot_diff = target_rot @ current_rot.T
+            err_rot = R.from_matrix(rot_diff).as_rotvec()
+            error = np.concatenate([err_pos, err_rot])
+
+            if np.linalg.norm(error) < tol:
+                break
+
+            jacobian = np.zeros((6, joint_count))
+            p_end = current_pos
+            for i in range(joint_count):
+                if i == 0:
+                    z_axis = np.array([0.0, 0.0, 1.0])
+                    p_axis = np.array([0.0, 0.0, 0.0])
+                else:
+                    z_axis = transform_list[i - 1][:3, 2]
+                    p_axis = transform_list[i - 1][:3, 3]
+                jacobian[:3, i] = np.cross(z_axis, p_end - p_axis)
+                jacobian[3:, i] = z_axis
+
+            lamda = 0.1
+            identity = np.eye(6)
+            delta_theta = jacobian.T @ np.linalg.solve(jacobian @ jacobian.T + lamda * identity, error)
+            joints = joints + np.rad2deg(delta_theta)
+
+        return joints.tolist()
