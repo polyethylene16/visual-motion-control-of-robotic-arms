@@ -27,6 +27,9 @@ class ServoFrameState:
     trans_err: Optional[float]
     rot_err: Optional[float]
     target_pose: Optional[list]
+    aruco_trans_xyz: Optional[object]
+    aruco_trans_err: Optional[float]
+    aruco_rot_err: Optional[float]
 
 
 def build_frame_state(session) -> ServoFrameState:
@@ -39,6 +42,7 @@ def build_frame_state(session) -> ServoFrameState:
     else:
         T_g2b_target, trans_err, rot_err = (None, None, None)
     target_pose = matrix_to_pose(T_g2b_target) if T_g2b_target is not None else None
+    aruco_trans_xyz, aruco_trans_err, aruco_rot_err = session.compute_aruco_error(target_data)
 
     return ServoFrameState(
         frame=frame,
@@ -51,6 +55,9 @@ def build_frame_state(session) -> ServoFrameState:
         trans_err=trans_err,
         rot_err=rot_err,
         target_pose=target_pose,
+        aruco_trans_xyz=aruco_trans_xyz,
+        aruco_trans_err=aruco_trans_err,
+        aruco_rot_err=aruco_rot_err,
     )
 
 
@@ -84,6 +91,9 @@ def render_frame(session, state: ServoFrameState, gain: float, moving: bool,
         vis, y, gain, state.trans_err, state.rot_err, state.target_pose,
         moving, step_history, ref_set=session.ref_set,
         auto_mode=auto_mode, auto_step=auto_step, auto_max_steps=auto_max_steps,
+        aruco_trans_err=state.aruco_trans_err,
+        aruco_rot_err=state.aruco_rot_err,
+        aruco_trans_xyz=state.aruco_trans_xyz,
     )
     draw_status_bar(vis, session.ref_set, session.robot_status_str, gain,
                     keys_help, auto_mode=auto_mode)

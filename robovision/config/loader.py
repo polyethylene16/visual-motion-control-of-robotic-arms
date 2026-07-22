@@ -83,6 +83,30 @@ class CameraConnectionConfig:
 
 
 @dataclass
+class AutoExposureConfig:
+    """自动曝光控制配置。"""
+    enabled: bool = False
+    target_brightness: int = 128
+    deadband: int = 12
+    adjust_interval: int = 15
+    exposure_limit_ms: float = 50.0
+    gain_limit_db: float = 12.0
+
+    @classmethod
+    def from_dict(cls, d: Optional[dict]) -> 'AutoExposureConfig':
+        if d is None:
+            return cls()
+        return cls(
+            enabled=d.get('enabled', False),
+            target_brightness=d.get('target_brightness', 128),
+            deadband=d.get('deadband', 12),
+            adjust_interval=d.get('adjust_interval', 15),
+            exposure_limit_ms=d.get('exposure_limit_ms', 50.0),
+            gain_limit_db=d.get('gain_limit_db', 12.0),
+        )
+
+
+@dataclass
 class CameraStreamConfig:
     """RGBD 相机单路流配置。"""
     width: int = 0
@@ -120,6 +144,7 @@ class CameraConfig:
     network: Optional[NetworkConfig] = None
     color: Optional[CameraStreamConfig] = None
     depth: Optional[CameraStreamConfig] = None
+    auto_exposure: Optional[AutoExposureConfig] = None
 
     @classmethod
     def from_dict(cls, d: dict) -> 'CameraConfig':
@@ -140,6 +165,7 @@ class CameraConfig:
             network=network,
             color=CameraStreamConfig.from_dict(d.get('color')),
             depth=CameraStreamConfig.from_dict(d.get('depth')),
+            auto_exposure=AutoExposureConfig.from_dict(d.get('auto_exposure')),
         )
 
 

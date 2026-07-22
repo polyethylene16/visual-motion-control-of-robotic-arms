@@ -231,7 +231,7 @@ def main():
 
     try:
         while True:
-            ok, frame = camera.read_frame(timeout=0.1)
+            ok, frame = camera.read_frame()
             if not ok or frame is None:
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord('q'), 27):

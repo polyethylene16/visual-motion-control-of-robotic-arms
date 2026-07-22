@@ -18,41 +18,56 @@ def put_text(img, text, y, color=(200, 200, 200)):
     cv2.putText(img, text, (20, y), FONT, FONT_SCALE, color, FONT_THICK)
 
 
-def draw_servo_status(vis, y, gain, trans_err, rot_err, target_pose,
-                      moving, step_history, ref_set=True, auto_mode=False,
-                      auto_step=0, auto_max_steps=0, trans_xyz=None):
+def _error_color(trans_err):
+    if trans_err < 2.0:
+        return (0, 255, 0)
+    if trans_err < 10.0:
+        return (0, 200, 255)
+    return (0, 0, 255)
+
+
+def draw_servo_status(vis, y, gain, tcp_trans_err=None, tcp_rot_err=None,
+                      target_pose=None, moving=False, step_history=None,
+                      ref_set=True, auto_mode=False, auto_step=0,
+                      auto_max_steps=0, aruco_trans_err=None,
+                      aruco_rot_err=None, aruco_trans_xyz=None):
     """
     绘制伺服状态 OSD 块。
 
     Args:
-        trans_xyz: ndarray (3,) — 参考坐标系下 [dx, dy, dz] (mm)，可选
+        aruco_trans_xyz: ndarray (3,) — ArUco 参考坐标系下 [dx, dy, dz] (mm)，可选
 
     Returns:
         new_y: 绘制结束后的 y 坐标
     """
+    if step_history is None:
+        step_history = []
+
     # Gain
     gain_color = (0, 255, 0) if not moving else (100, 100, 100)
     put_text(vis, f"Gain: {gain:.2f}", y, gain_color)
     y += 30
 
-    # 误差
-    if trans_err is not None:
-        if trans_err < 2.0:
-            err_color = (0, 255, 0)
-        elif trans_err < 10.0:
-            err_color = (0, 200, 255)
-        else:
-            err_color = (0, 0, 255)
-        put_text(vis, f"Error: {trans_err:.2f} mm  {rot_err:.2f} deg", y, err_color)
+    # ArUco 视觉误差：当前 marker 位姿 vs 参考 marker 位姿
+    if aruco_trans_err is not None:
+        err_color = _error_color(aruco_trans_err)
+        put_text(vis, f"ArUco Error: {aruco_trans_err:.2f} mm  {aruco_rot_err:.2f} deg", y, err_color)
         y += 30
 
-        # 参考坐标系下分轴误差
-        if trans_xyz is not None:
-            put_text(vis, f"  dX={trans_xyz[0]:+.2f}  dY={trans_xyz[1]:+.2f}  dZ={trans_xyz[2]:+.2f} mm",
+        if aruco_trans_xyz is not None:
+            put_text(vis, f"  dX={aruco_trans_xyz[0]:+.2f}  dY={aruco_trans_xyz[1]:+.2f}  dZ={aruco_trans_xyz[2]:+.2f} mm",
                      y, err_color)
             y += 28
+    elif not ref_set:
+        put_text(vis, "Press r at ref position to set reference", y, (0, 165, 255))
+        y += 30
 
-        # 目标 TCP
+    # TCP 目标误差：当前 TCP vs 本轮视觉计算出的目标 TCP
+    if tcp_trans_err is not None:
+        tcp_color = _error_color(tcp_trans_err)
+        put_text(vis, f"TCP Target Error: {tcp_trans_err:.2f} mm  {tcp_rot_err:.2f} deg",
+                 y, tcp_color)
+        y += 30
         if target_pose is not None:
             put_text(vis, f"Target: X={target_pose[0]:.1f} Y={target_pose[1]:.1f} Z={target_pose[2]:.1f}",
                      y, (255, 200, 0))
@@ -60,9 +75,6 @@ def draw_servo_status(vis, y, gain, trans_err, rot_err, target_pose,
             put_text(vis, f"        Rx={target_pose[3]:.2f} Ry={target_pose[4]:.2f} Rz={target_pose[5]:.2f}",
                      y, (255, 200, 0))
             y += 30
-    elif not ref_set:
-        put_text(vis, "Press r at ref position to set reference", y, (0, 165, 255))
-        y += 30
 
     # 自动模式状态
     if auto_mode:

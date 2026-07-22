@@ -31,7 +31,7 @@ class JointPose:
         return [self.Q1, self.Q2, self.Q3, self.Q4, self.Q5, self.Q6]
 
     def __repr__(self):
-        return f"JointPose(Q1={self.Q1:.4f}, Q2={self.Q2:.4f}, Q3={self.Q3:.4f}, Q4={self.Q4:.4f}, Q5={self.Q5:.4f}, Q6={self.Q6:.4f})"
+        return f"JointPose(Q1={self.Q1:.6f}, Q2={self.Q2:.6f}, Q3={self.Q3:.6f}, Q4={self.Q4:.6f}, Q5={self.Q5:.6f}, Q6={self.Q6:.6f})"
 
 
 class CartesianPose:
@@ -45,7 +45,7 @@ class CartesianPose:
         self.yaw = yaw
 
     def __repr__(self):
-        return f"CartesianPose(x={self.x:.4f}, y={self.y:.4f}, z={self.z:.4f}, roll={self.roll:.4f}, pitch={self.pitch:.4f}, yaw={self.yaw:.4f})"
+        return f"CartesianPose(x={self.x:.6f}, y={self.y:.6f}, z={self.z:.6f}, roll={self.roll:.6f}, pitch={self.pitch:.6f}, yaw={self.yaw:.6f})"
 
 
 class RobotInterface:
@@ -434,10 +434,15 @@ class RobotInterface:
                 return False
         return True
 
-    def arm_move_joint(self, target: JointPose) -> bool:
+    def arm_move_joint(self, target: JointPose, wait=False) -> bool:
         """关节运动：设置模式为关节模式，下发目标角度，触发运动"""
         if not self.client:
             print("[arm_move_joint] 未初始化连接")
+            return False
+        
+        current_joint = self.get_keba_joint_data()
+        if current_joint is None:
+            print("[arm_move_joint] 获取当前关节角失败")
             return False
 
         # 设置模式为0（关节模式）
@@ -474,9 +479,14 @@ class RobotInterface:
                 print(f"[arm_move_joint] 清除触发标志失败: {e}")
                 return False
 
+        if wait:   
+        # 轮询当前位置是否为移动到的位置
+            while True:
+                if self.is_joint_equal(self.arm_get_current_joint(), target):
+                    break
         print("[arm_move_joint] 关节运动指令下发成功")
         return True
-    def is_joint_equal(self, j1: JointPose, j2: JointPose, decimal: int = 2) -> bool:
+    def is_joint_equal(self, j1: JointPose, j2: JointPose, decimal: int = 1) -> bool:
         """
         比较两个关节角是否相等（保留指定位小数，默认2位）
         """
@@ -505,7 +515,7 @@ class RobotInterface:
                 q5 == tq5 and
                 q6 == tq6)
 
-    def move_linear(self, target_pose: CartesianPose) -> bool:
+    def move_linear(self, target_pose: CartesianPose, wait:bool = True,) -> bool:
         """
         直线运动（基于关节运动 + 逆解实现）
         :param target_pose: 目标笛卡尔位姿（单位：米，弧度）
@@ -550,9 +560,11 @@ class RobotInterface:
         # 5. 调用已有的关节运动执行直线
         # print(f"[arm_move_line] 直线运动目标: {target_pose}")
         ret = self.arm_move_joint(target_joint_ctrl)
-        while True:
-            if self.is_joint_equal(self.arm_get_current_joint(), target_joint_ctrl):
-                break
+
+        if wait:
+            while True:
+                if self.is_joint_equal(self.arm_get_current_joint(), target_joint_ctrl):
+                    break
         # print('debug ---- ')
         return ret 
     
@@ -702,6 +714,19 @@ class RobotInterface:
         yaw, pitch, roll = r.as_euler('ZYX', degrees=degrees)
         return CartesianPose(x=x, y=y, z=z, roll=roll, pitch=pitch, yaw=yaw)
     
+    def zyx_homogeneous_matrix_to_pose(self, matrix: np.ndarray, degrees=True) -> CartesianPose:
+        """4x4齐次矩阵 → 笛卡尔位姿"""
+        if matrix.shape != (4, 4):
+            raise ValueError(f"矩阵必须是4x4，当前：{matrix.shape}")
+        x = matrix[0, 3]
+        y = matrix[1, 3]
+        z = matrix[2, 3]
+        rot_mat = matrix[:3, :3]
+        r = R.from_matrix(rot_mat)
+        yaw, pitch, roll = r.as_euler('ZXZ', degrees=degrees)
+        # angles_zxz = r.as_euler('zxz', degrees=degrees)
+        return CartesianPose(x=x, y=y, z=z, roll=roll, pitch=pitch, yaw=yaw)
+    
     #
     def get_tcp_pose(self) -> Optional[Tuple[float, float, float, float, float, float]]:
         """
@@ -798,12 +823,17 @@ class RobotInterface:
             return -1
 
         # 4. 等待完成
+        # if wait:
+        #     success = self._wait_until_target_reached(target_pose, timeout)
+        #     if not success:
+        #         logging.error(f"move_relative_base: 运动超时({timeout}s)")
+        #         return -2
+        #     logging.info("move_relative_base: 运动完成")
         if wait:
-            success = self._wait_until_target_reached(target_pose, timeout)
-            if not success:
-                logging.error(f"move_relative_base: 运动超时({timeout}s)")
-                return -2
-            logging.info("move_relative_base: 运动完成")
+             while True:
+                if self.is_joint_equal(self.arm_get_current_joint(), target_pose):
+                    break
+        # print('debug ---- ')
         return 0
 
     def move_relative_tool(
@@ -857,7 +887,7 @@ class RobotInterface:
         )
 
         # 5. 执行直线运动
-        ret = self.move_linear(target_pose)
+        ret = self.move_linear(target_pose, wait)
         # if ret != 0:
         #     logging.error(f"move_relative_tool: 运动启动失败，错误码={ret}")
         #     return -1
@@ -999,6 +1029,14 @@ class RobotInterface:
             Q5=current_joint_ctrl.Q5,
             Q6=current_joint_ctrl.Q6
         )
+        # current_joint_kin = JointPose(
+        #     Q1=8.383,
+        #     Q2=-34.750 - 90.0,
+        #     Q3=-92.476,
+        #     Q4=-11.557 - 90.0,
+        #     Q5=24.334,
+        #     Q6=43.124
+        # )
 
         # 2. 逆解求解
         target_joint_kin = self.inverse_kinematics(target_cartesian, current_joint_kin)
@@ -1055,7 +1093,7 @@ def main():
     # 按需处理参数
     if len(args) > 0:
         print("第一个参数:", args[0])
-        robot = RobotInterface(kin_lib_path="/home/nvidia/Downloads/HD/HD_0323/KEBA/RobotControlkeba.so")
+        robot = RobotInterface(kin_lib_path="/home/nvidia/Downloads/HD/HD_0701/KEBA/RobotControlkeba.so")
     # 初始化连接（假设机器人 IP 为 192.168.1.100，端口 502）
         if robot.init_robot("192.168.1.133", 502):
             # 读取当前关节角度
@@ -1075,95 +1113,127 @@ def main():
             elif args[0] == "mode_3":
                 robot.arm_move_force(3, 70) # 拔枪
             elif args[0] == "control":
-                # 关节角->位姿
+                # 关节角->位姿 
+                current_joint_new = robot.arm_get_current_joint()
+                current_joint_new.Q1 += 60
+                # current_joint_new.Q3 += 2
+                # robot.arm_move_joint(current_joint_new)
+                # robot.move_relative_tool(dz=-100)
+                # robot.move_relative_tool(dy=-200)
+                # robot.move_relative_tool(dz= 100)
+                # robot.move_relative_tool(dx= 20)
 
-                Joint_Poses = [JointPose(Q1=-72.4844, Q2=-40.1631, Q3=115.5781, Q4=135.3101, Q5=77.7369, Q6=-87.0337),
-                          JointPose(Q1=-71.9505, Q2=-38.0968, Q3=118.7801, Q4=136.4077, Q5=77.2360, Q6=-86.8428),
-                          JointPose(Q1=-68.6968, Q2=-38.1568, Q3=118.8114, Q4=136.2076, Q5=74.1904, Q6=-85.6608),
-                          JointPose(Q1=-69.0885, Q2=-39.3663, Q3=116.9433, Q4=135.5875, Q5=74.5567, Q6=-85.8048),
-                          JointPose(Q1=-70.6330, Q2=-39.3460, Q3=116.9291, Q4=135.6958, Q5=76.0021, Q6=-86.3680),
-                          JointPose(Q1=-70.6520, Q2=-37.9961, Q3=118.9954, Q4=136.4139, Q5=76.0198, Q6=-86.3749),
-                          JointPose(Q1=-70.6476, Q2=-36.9239, Q3=120.6086, Q4=136.9546, Q5=76.0157, Q6=-86.3733),
-                          JointPose(Q1=-70.4655, Q2=-35.3986, Q3=122.8659, Q4=137.6706, Q5=75.8452, Q6=-86.3073),
-                          JointPose(Q1=-70.9171, Q2=-34.0715, Q3=124.7535, Q4=138.2710, Q5=76.2679, Q6=-86.4708),
-                          JointPose(Q1=-71.2957, Q2=-32.6480, Q3=126.7302, Q4=138.8560, Q5=76.6225, Q6=-86.6074),
-                          JointPose(Q1=-72.0798, Q2=-30.9200, Q3=129.0291, Q4=139.4900, Q5=77.3571, Q6=-86.8891),
-                          JointPose(Q1=-73.1335, Q2=-29.4826, Q3=130.8358, Q4=139.9388, Q5=78.3449, Q6=-87.2652),
-                          JointPose(Q1=-74.6858, Q2=-27.6238, Q3=133.0416, Q4=140.3895, Q5=79.8002, Q6=-87.8143),
-                          JointPose(Q1=-77.4520, Q2=-25.7562, Q3=134.9743, Q4=140.6042, Q5=82.3964, Q6=-88.7809),
-                          JointPose(Q1=-79.3113, Q2=-24.6272, Q3=136.0286, Q4=140.6048, Q5=84.1426, Q6=-89.4239),
-                          JointPose(Q1=-82.0861, Q2=-23.7438, Q3=136.5920, Q4=140.3607, Q5=86.7499, Q6=-90.3763),
-                          JointPose(Q1=-83.9327, Q2=-23.9139, Q3=136.0814, Q4=140.0463, Q5=88.4855, Q6=-91.0072)
+            
+                # time.sleep(5)
+
+                current_joint = robot.arm_get_current_joint()
+                print("current_joint: ",current_joint)
+
+                # current_joint = JointPose(Q1=-44.383205, Q2=-9.097911, Q3=141.924088, Q4=118.530670, Q5=59.957478, Q6=-67.268784)
+                # current_joint = JointPose(Q1=-83.9327, Q2=-23.9139, Q3=136.0814, Q4=140.0463, Q5=88.4855, Q6=-91.0072)
+                print("当前关节角：", current_joint)
+                current_joint.Q2 -= 90
+                current_joint.Q3 = -current_joint.Q3
+                current_joint.Q4 -= 90
+
+                # 正运动学：计算当前位姿
+                cartesian = robot.forward_kinematics(current_joint) 
+                # cartesian = CartesianPose(x=-0.135861, y=-0.600643, z=0.284965, roll=175.7176, pitch=-70.0001, yaw=-80.9877)
+                # cartesian = CartesianPose(369.938,-532.621,172.044,-171.8988,-70.8216,-92.8269)
+                # cartesian = CartesianPose(369.938,-522.621,182.044,-171.8988,-70.8216,-92.8269)
+                # cartesian = CartesianPose(-328.8826919628133, -259.9668874231, 489.62248492191634, -173.11256336193946, -68.93333123664308, -87.13262339367421)
+                                        # -208.45962104426187, -482.5212093449478, 810.1805462287849
+                # cartesian.x /= 1000
+                # cartesian.y /= 1000
+                # cartesian.z /= 1000
+
+                if cartesian:
+                    print("当前笛卡尔位姿:", cartesian)
+                end_pose = [
+                [190.122973, -535.226942, 125.527981, 156.745490, -78.082289, -58.330155],
+                [382.647933, -505.202421, 109.582415, 156.735788, -78.079192,-58.321151],
+                [-138.192211, -586.441301, 152.706986, 156.750615, -78.079168, -58.334033],
+                [173.154770, -561.710331, 249.060161, 156.736607, -78.077408, -58.320798],
+                [-241.101406, -624.874170, 274.989218, 31.697928, -81.079001, 67.479481],
+                [-241.090721, -624.771663, 274.989502, -98.042803, -77.752799, -173.243464],
+                [-178.881840, -620.451700, 89.855097, -111.937743, -77.755310, -173.242765],
+                [517.766611, -683.821848, 296.631774, 175.563321, -72.177883, -88.355032],
+                [517.962932, -683.959329, 296.557395, 140.975430, -87.892007, -22.955146],
+                [624.244556, -663.016697, -214.082843, 83.739578, -52.017316, 11.890384],
+                [609.741950, -543.948602, -222.133760, 83.737590, -52.018487, 11.891428],
+                [556.347820, -541.608249, -110.343083, 46.667443, -84.598241, 39.580658],
+                [241.490457, -681.527467, 52.832948, 90.282223, -82.979847, 1.512484],
+                [649.134591, -668.871301, 2.720495, 20.305316, -69.387702, 72.694714],
+                [614.600482, -670.287804, 7.056826, 129.509660, -80.473203, -37.201948],
+                [179.362731, -667.770836, -154.277406, 129.523395, -80.476798, -37.217532],
+                [243.350933, -716.383753, 324.907600, 129.521907, -80.478570, -37.216666],
+                [-264.664781, -715.704717, 157.749507, 129.546048, -80.475841, -37.239403],
+                [-192.711162, -803.551658, 358.433436, 162.276920, -65.221876, -71.119305],
+                [759.855292, -760.850117, 254.856736, 113.630394, -63.457045, -20.020562],
+                [618.833195, -724.337047, -227.073824, 60.218405, -77.586287, 60.071835],
+                [729.414524, -751.953522, -259.624388, 94.534632, -74.024000, -18.74497],
+                [-511.114743, -964.720172, -200.665125, -131.762140, -64.909608, -132.747146],
+                # [-483.348309, -1086.672777, 25.140930, 171.515496, -76.487026, -72.473048]
                 ]
-                for current_joint in Joint_Poses:
-                    # current_joint = robot.arm_get_current_joint()
-                    # print("当前关节角:", current_joint)
-                    # current_joint_copy = JointPose(
-                    #     Q1=current_joint.Q1,
-                    #     Q2=current_joint.Q2,
-                    #     Q3=current_joint.Q3,
-                    #     Q4=current_joint.Q4,
-                    #     Q5=current_joint.Q5,
-                    #     Q6=current_joint.Q6
-                    # )
-                    current_joint.Q2 -= 90
-                    current_joint.Q3 = -current_joint.Q3
-                    current_joint.Q4 -= 90
-
-                    # 正运动学：计算当前位姿
-                    cartesian = robot.forward_kinematics(current_joint) 
-                    # cartesian = CartesianPose(369.938,-532.621,172.044,-171.8988,-70.8216,-92.8269)
-
-                    # cartesian.x /= 1000
-                    # cartesian.y /= 1000
-                    # cartesian.z /= 1000
-
-                    if cartesian:
-                        print("当前笛卡尔位姿:", cartesian)
-
-                    # with open("/home/nvidia/Downloads/HD/HD_0323/KEBA/actuator/log.txt",mode='+a') as f:
-                    #     f.write(str(cartesian)+'\n')
-                    #     f.write(str(current_joint_copy)+ '\n')
-                    #     f.write('\n')
-                    #     print('---debug---')
-                    #     f.close()
-                        
-
-                    # # 逆运动学：给定目标位姿，计算关节角
-                    target_pose = cartesian
-                    target_joint = robot.inverse_kinematics(target_pose, current_joint)
+                result = []
+                for pose in end_pose:
+                    matrix = robot.pose_to_homogeneous_matrix(CartesianPose(pose[0] / 1000,
+                                                                          pose[1] / 1000,
+                                                                          pose[2] / 1000, 
+                                                                          pose[3],
+                                                                          pose[4],
+                                                                          pose[5]))
+                    cover_pose = robot.zyx_homogeneous_matrix_to_pose(matrix)
+                    result.append([float(cover_pose.x) * 1000, float(cover_pose.y) * 1000, float(cover_pose.z) * 1000, float(cover_pose.roll), float(cover_pose.pitch), float(cover_pose.yaw)])
+                # print(result)
+                
+                # print("粗定位关节角位姿")
+                # print(joint_cover)
+                # robot.arm_move_joint(joint_cover)
+                
+                # with open("/home/nvidia/Downloads/HD/HD_0701/KEBA/actuator/log.txt",mode='+a') as f:
+                #     f.write(str(cartesian)+'\n')
+                #     f.write(str(current_joint_copy)+ '\n')
+                #     f.write('\n')
+                #     print('---debug---')
+                #     f.close()
                     
 
-                    target_joint.Q2 += 90
-                    target_joint.Q3 = -target_joint.Q3
-                    target_joint.Q4 += 90
+                # # 逆运动学：给定目标位姿，计算关节角
+                target_pose = cartesian
+                target_joint = robot.inverse_kinematics(target_pose, current_joint)
+                
 
-                    # if target_joint:
-                    #     print("逆解关节角:", target_joint)
+                target_joint.Q2 += 90
+                target_joint.Q3 = -target_joint.Q3
+                target_joint.Q4 += 90
 
-                    
-                    # # # 运动到逆解角度
-                    # # # joint_pose = JointPose(-24.207, -54.139, 105.966, 125.691, 28.069, -58.998)
-                    # # target_joint.Q1 += 3
+                if target_joint:
+                    print("逆解关节角:", target_joint)
 
-                    # joint_pose  = target_joint
+                
+                # # # 运动到逆解角度
+                # # # joint_pose = JointPose(-24.207, -54.139, 105.966, 125.691, 28.069, -58.998)
+                # # target_joint.Q1 += 3
 
-                    # 关节运动
-                    # target_joint = JointPose(Q1=-70.6330, Q2=-39.3460, Q3=116.9291, Q4=135.6958, Q5=76.0021, Q6=-86.3680)
-                    # robot.arm_move_joint(target_joint)
+                # joint_pose  = target_joint
 
-                    # 法兰坐标系运动
-                    # robot.move_relative_tool(dz=40)
+                # 关节运动
+                # target_joint = JointPose(Q1=-70.6330, Q2=-39.3460, Q3=116.9291, Q4=135.6958, Q5=76.0021, Q6=-86.3680)
+                # robot.arm_move_joint(target_joint)
 
-                    # current_joint_2 = robot.arm_get_current_joint()
-                    # print("当前关节角:", current_joint_2)
+                # 法兰坐标系运动
+                # robot.move_relative_tool(dz=40)
 
-                    # robot.get_distance_mm(CartesianPose(x=0.0541, y=-0.8009, z=0.2024, roll=175.7160, pitch=-69.9969, yaw=-80.9855),
-                                        #    CartesianPose(x=0.0520, y=-0.7743, z=0.2121, roll=175.7164, pitch=-70.0002, yaw=-80.9863))
+                # current_joint_2 = robot.arm_get_current_joint()
+                # print("当前关节角:", current_joint_2)
 
-                    robot.close()
-                else:
-                    print("连接失败")
+                robot.get_distance_mm( CartesianPose(x=-0.274855, y=-0.598040, z=0.218210, roll=-179.432267, pitch=-63.020824, yaw=-83.881222),
+                                       CartesianPose(x=-0.288874, y=-0.479375, z=0.279053, roll=-179.426729, pitch=-63.021956, yaw=-83.884979) )
+
+                robot.close()
+            else:
+                print("连接失败")
 if __name__ == "__main__":
     main()
 

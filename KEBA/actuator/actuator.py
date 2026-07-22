@@ -23,15 +23,31 @@ class MotorController:
         self.device_id = device_id
         self.connected = False
     
+    # def connect(self):
+    #     if self.client.connect():
+    #         self.connected = True
+    #         print("连接成功")
+    #         return True
+    #     else:
+    #         self.connected = False
+    #         print("连接失败,请检查串口设备名和权限")
+    #         return False
+
     def connect(self):
-        if self.client.connect():
-            self.connected = True
-            print("连接成功")
-            return True
-        else:
-            self.connected = False
-            print("连接失败,请检查串口设备名和权限")
-            return False
+        for attempt in range(5):
+            try:
+                if self.client.connect():
+                    self.connected = True
+                    print("推杆连接成功")
+                    return True
+                
+            except Exception as e:
+                print("正在重试连接")
+                time.sleep(0.5)
+        
+        self.connected = False
+        print("已重试五次，连接失败，请检查串口名称或权限")
+        return False
     
     def disconnect(self):
         if self.connected:
@@ -149,7 +165,7 @@ class MotorController:
         
         try:
             response = self.client.write_register(register_addr, 1, device_id=self.device_id)
-            if response.isError():
+            if response.isError():   
                 print(f"电机回原位失败: {response}")
                 return False
             else:

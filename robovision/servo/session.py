@@ -177,6 +177,19 @@ class ServoSession:
         from robovision.servo.core import compute_pose_error_in_frame
         return compute_pose_error_in_frame(T_g2b_cur, self.T_g2b_ref)
 
+    def compute_aruco_error(self, target_data):
+        """
+        计算当前 ArUco 位姿相对参考 ArUco 位姿的视觉误差。
+
+        该误差不依赖机械臂 TCP，适合作为视觉伺服画面的主误差显示。
+        """
+        if self.T_aruco2cam_ref is None or target_data is None:
+            return None, None, None
+
+        from robovision.servo.core import compute_pose_error_in_frame
+        T_aruco2cam_cur = aruco_to_matrix(target_data)
+        return compute_pose_error_in_frame(T_aruco2cam_cur, self.T_aruco2cam_ref)
+
     def compute_target(self, target_data, tcp, T_g2b_cur=None):
         """
         由当前 ArUco 检测和 TCP 计算目标位姿。

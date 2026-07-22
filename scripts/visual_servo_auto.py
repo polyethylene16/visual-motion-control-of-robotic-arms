@@ -170,16 +170,17 @@ def main():
                 put_text(vis, "ArUco detected (no-robot mode)", y, (0, 200, 0))
                 y += 30
 
-            # 优先用参考 TCP 误差显示
-            ref_trans_xyz, ref_trans_err, ref_rot_err = session.compute_ref_error(T_g2b_cur)
-            display_trans = ref_trans_err if ref_trans_err is not None else trans_err
-            display_rot = ref_rot_err if ref_rot_err is not None else rot_err
+            # 主误差显示当前 ArUco 位姿相对参考 ArUco 位姿，不混入参考 TCP。
+            aruco_trans_xyz, aruco_trans_err, aruco_rot_err = session.compute_aruco_error(target_data)
 
             # OSD
-            y = draw_servo_status(vis, y, gain, display_trans, display_rot, target_pose,
+            y = draw_servo_status(vis, y, gain, trans_err, rot_err, target_pose,
                                   moving, step_history, ref_set=session.ref_set,
                                   auto_mode=auto_mode, auto_step=auto_step,
-                                  auto_max_steps=args.max_steps, trans_xyz=ref_trans_xyz)
+                                  auto_max_steps=args.max_steps,
+                                  aruco_trans_err=aruco_trans_err,
+                                  aruco_rot_err=aruco_rot_err,
+                                  aruco_trans_xyz=aruco_trans_xyz)
             keys_parts = ["a=Auto", "m=Move"]
             if insert_enabled:
                 keys_parts.append("i=Insert")

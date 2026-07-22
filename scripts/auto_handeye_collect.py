@@ -48,12 +48,12 @@ cv2.setUseOptimized(True)
 # 采样策略定义（单位：毫米, 度）
 # ---------------------------------------------------------------------------
 
-DEFAULT_XY_SPAN_MM = 80.0
-DEFAULT_Z_DOWN_MM = 55.0
-DEFAULT_Z_UP_MM = 55.0
-DEFAULT_ROT_DEG = 6.5
-DEFAULT_ROT_Z_DEG = 6.5
-DEFAULT_ROBOT_SPEED_PCT = 20
+DEFAULT_XY_SPAN_MM = 105.0
+DEFAULT_Z_DOWN_MM = 40.0
+DEFAULT_Z_UP_MM = 75.0
+DEFAULT_ROT_DEG = 8
+DEFAULT_ROT_Z_DEG = 8
+DEFAULT_ROBOT_SPEED_PCT = 35
 MAX_DIRECT_STEP_TRANS_MM = 200.0
 MAX_DIRECT_STEP_ROT_DEG = 20.0
 
@@ -292,7 +292,7 @@ def pose_delta(cur_pose, target_pose):
 
 
 def move_with_display(robot, target_pose, timeout, camera=None,
-                      show_display=False, win=None, disp_scale=0.4,
+                      show_display=False, win=None, disp_scale=0.4, font_scale=0.5,
                       info_text="", stop_flag_fn=None):
     """发送运动指令，轮询等待完成，期间持续刷新相机画面避免冻结。"""
     from third_party.robot_driver.robot_driver_interface import CartesianPose
@@ -304,6 +304,7 @@ def move_with_display(robot, target_pose, timeout, camera=None,
         return robot.move_and_wait(target, timeout=timeout)
 
     ret = robot.move_linear(target)
+    time.sleep(1)
     if ret != 0:
         logger.warning("move_linear 指令下发失败 (ret=%d)", ret)
         return False
@@ -318,12 +319,12 @@ def move_with_display(robot, target_pose, timeout, camera=None,
             return True
         # 运动中：读帧刷新显示
         if show_display and camera is not None:
-            ok_f, frame = camera.read_frame(timeout=0)
+            ok_f, frame = camera.read_frame()
             if frame is not None:
                 small = cv2.resize(frame, (int(frame.shape[1] * disp_scale),
                                            int(frame.shape[0] * disp_scale)))
                 cv2.putText(small, info_text, (10, 20),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 200, 255), 1)
+                            cv2.FONT_HERSHEY_SIMPLEX, font_scale, (0, 200, 255), 1, cv2.LINE_AA)
                 cv2.imshow(win, small)
             key = cv2.waitKey(30) & 0xFF
             if key in (ord('q'), 27):
@@ -383,6 +384,10 @@ def main():
         K_small = intrinsics.camera_matrix.copy()
         K_small[0, :] *= disp_scale  # fx, cx
         K_small[1, :] *= disp_scale  # fy, cy
+        # 自适应字体大小：基于目标显示宽度
+        target_width = w * disp_scale
+        font_scale = 0.3 * (640 / target_width)  # 基准：640px 宽时字体 0.3
+        font_scale = max(0.18, min(font_scale, 0.4))  # 限制范围
 
     # 记录 home 位姿
     home_pose_raw = robot.get_tcp_pose()
@@ -457,7 +462,7 @@ def main():
             ok = move_with_display(
                 robot, wp, timeout=args.move_timeout,
                 camera=camera, show_display=show_display,
-                win=win if show_display else None, disp_scale=disp_scale,
+                win=win if show_display else None, disp_scale=disp_scale, font_scale=font_scale,
                 info_text=f"[{i+1}/{total}] moving...",
                 stop_flag_fn=lambda: _stop_requested,
             )
@@ -470,11 +475,11 @@ def main():
             t_end = time.monotonic() + args.settle_time
             frame = None
             while time.monotonic() < t_end:
-                ok_frame, frame = camera.read_frame(timeout=0.1)
+                ok_frame, frame = camera.read_frame()
                 if show_display and frame is not None:
                     small = cv2.resize(frame, (int(frame.shape[1]*disp_scale), int(frame.shape[0]*disp_scale)))
                     cv2.putText(small, f"[{i+1}/{total}] settling...",
-                                (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 200, 255), 1)
+                                (10, 20), cv2.FONT_HERSHEY_SIMPLEX, font_scale, (0, 200, 255), 1, cv2.LINE_AA)
                     cv2.imshow(win, small)
                     key = cv2.waitKey(1) & 0xFF
                     if key in (ord('q'), 27):
@@ -485,7 +490,7 @@ def main():
                 break
 
             # 最终拍照（settle 后的新帧）
-            ok_frame, frame = camera.read_frame(timeout=1.0)
+            ok_frame, frame = camera.read_frame()
             if frame is None:
                 logger.warning("[%02d] 拍照失败，跳过", i + 1)
                 skipped_detect += 1
@@ -498,38 +503,27 @@ def main():
             if show_display and frame is not None:
                 small = cv2.resize(frame, (int(frame.shape[1]*disp_scale), int(frame.shape[0]*disp_scale)))
                 if result is not None:
-                    # 角点
+                    # 角点（用小圆点绘制）
                     corners_s = result['corners'] * disp_scale
-                    cv2.drawChessboardCorners(small, detector.pattern_size, corners_s, True)
-                    # 坐标轴（用缩放后内参）
-                    axis_len = detector.square_size * 3
-                    cv2.drawFrameAxes(small, K_small, intrinsics.dist_coeffs,
-                                      result['rvec'], result['tvec'], axis_len)
-                    # 重投影红点
-                    proj_pts, _ = cv2.projectPoints(
-                        detector.obj_pts,
-                        result['rvec'], result['tvec'],
-                        K_small, intrinsics.dist_coeffs,
-                    )
-                    for pt in proj_pts.reshape(-1, 2):
-                        cv2.circle(small, (int(pt[0]), int(pt[1])), 3, (0, 0, 255), -1)
-                    # 文字叠加
+                    for pt in corners_s.reshape(-1, 2):
+                        cv2.circle(small, (int(pt[0]), int(pt[1])), 2, (0, 255, 0), -1)
+                    # 文字叠加（带抗锯齿，自适应字体）
                     t = result['tvec'].flatten()
                     e = result['euler_zyx']
                     err = result['reproj_err']
                     err_color = (0, 255, 0) if err < 1.0 else (0, 200, 255) if err < args.reproj_threshold else (0, 0, 255)
                     cv2.putText(small, f"t(mm): X={t[0]:.1f} Y={t[1]:.1f} Z={t[2]:.1f}",
-                                (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+                                (10, 20), cv2.FONT_HERSHEY_SIMPLEX, font_scale, (0, 255, 0), 1, cv2.LINE_AA)
                     cv2.putText(small, f"Euler(ZYX): {e[0]:.2f} {e[1]:.2f} {e[2]:.2f}",
-                                (10, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+                                (10, 40), cv2.FONT_HERSHEY_SIMPLEX, font_scale, (0, 255, 0), 1, cv2.LINE_AA)
                     cv2.putText(small, f"reproj={err:.2f}px {'OK' if err < args.reproj_threshold else 'TOO HIGH'}",
-                                (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.5, err_color, 1)
+                                (10, 60), cv2.FONT_HERSHEY_SIMPLEX, font_scale, err_color, 1, cv2.LINE_AA)
                 else:
                     cv2.putText(small, "NO CHESSBOARD", (10, 20),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+                                cv2.FONT_HERSHEY_SIMPLEX, font_scale * 1.2, (0, 0, 255), 2, cv2.LINE_AA)
                 tcp_str = f"TCP: {wp[0]:.1f},{wp[1]:.1f},{wp[2]:.1f}"
                 cv2.putText(small, f"[{i+1}/{total}] saved:{saved_count} skip:{skipped_detect+skipped_reproj+skipped_move} | {tcp_str}",
-                            (10, small.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (200, 200, 200), 1)
+                            (10, small.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, font_scale * 0.9, (200, 200, 200), 1, cv2.LINE_AA)
                 cv2.imshow(win, small)
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord('q'), 27):
@@ -575,7 +569,11 @@ def main():
         # 回 home
         if not _stop_requested and home_pose is not None:
             logger.info("返回 Home 位姿...")
-            move_with_display(robot, home_pose, timeout=args.move_timeout)
+            if show_display:
+                move_with_display(robot, home_pose, timeout=args.move_timeout,
+                                 show_display=True, win=win, disp_scale=disp_scale, font_scale=font_scale)
+            else:
+                move_with_display(robot, home_pose, timeout=args.move_timeout)
 
         if show_display:
             cv2.destroyAllWindows()

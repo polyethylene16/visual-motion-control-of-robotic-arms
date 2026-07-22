@@ -2,7 +2,7 @@
 # 集中管理所有相机内参与连接参数，替代原先 20+ 个脚本中的硬编码
 
 # 默认相机（不传 --camera 时使用）
-default_camera: orbbec_335lg
+default_camera: hikvision_mono_8mm_2
 
 cameras:
 
@@ -26,7 +26,7 @@ cameras:
 
   # 海康威视工业相机 - 600万黑白（同一 12mm 镜头，独立标定）
   # 来源: intrinsic_calib/intrinsic.txt (第二组)
-  hikvision_mono:
+  hikvision_mono_12mm:
     type: hikvision
     intrinsics:
       camera_matrix:
@@ -38,8 +38,42 @@ cameras:
       height: 2048
     network:
       iface: eth1
-      local_ip: "192.168.1.100/24"
-      target_ip: "192.168.1.64"
+      local_ip: "169.254.50.180/24"
+      target_ip: "169.254.50.170"
+      
+  # 海康威视工业相机 - 600万黑白（同一 8mm 镜头，独立标定）
+  # 来源: intrinsic_calib/intrinsic.txt (第二组)
+  hikvision_mono_8mm:
+    type: hikvision
+    intrinsics:
+      camera_matrix:
+        - [3374.93, 0.0, 1597.93]
+        - [0.0, 3376.99, 1037.93]
+        - [0.0, 0.0, 1.0]
+      dist_coeffs: [-0.103459, 0.118034, -0.000379549, -1.34229e-05, 0.0900938]
+      width: 3072
+      height: 2048
+    network:
+      iface: eth0
+      local_ip: "169.254.90.210/16"
+      target_ip: "169.254.50.170"
+
+  # 海康威视工业相机 - 600万黑白（同一 8mm 镜头，独立标定）
+  # 来源: intrinsic_calib/intrinsic.txt (第二组)
+  hikvision_mono_8mm_2:
+    type: hikvision
+    intrinsics:
+      camera_matrix:
+        - [3405.87, 0.0, 1608.77]
+        - [0.0, 3398.02, 1004.59]
+        - [0.0, 0.0, 1.0]
+      dist_coeffs: [-0.0867669, 0.0257018, -0.00205461, 0.0031095, 0.154271]
+      width: 3072
+      height: 2048
+    network:
+      iface: eth0
+      local_ip: "169.254.50.180/24"
+      target_ip: "169.254.50.170"
 
   # 4K USB 相机
   # 来源: chessboard_est_usb_cam_0206.py
@@ -90,6 +124,22 @@ cameras:
       iface: eth1
       local_ip: "192.168.1.100/24"
       target_ip: "192.168.1.64"
+ 
+  # 海康威视工业相机 - MV-CU060-10GC
+  hikvision_6mp:
+    type: hikvision
+    intrinsics:
+      camera_matrix:
+        - [3392, 0.0, 1510.04]
+        - [0.0, 3392.11, 1023.49]
+        - [0.0, 0.0, 1.0]
+      dist_coeffs: [-0.112927, 0.214998, -0.000236958, 0.00086433, -0.166379,]
+      width: 3072
+      height: 2048
+    network:
+      iface: eth1
+      local_ip: "169.254.199.100/24"
+      target_ip: "169.254.199.19"
 
   # 奥比中光 Gemini 335LG 双目相机
   # 深度 + RGB 对齐，用于基于深度的 ArUco 位姿估计
@@ -119,6 +169,67 @@ cameras:
         - [0.0, 609.985, 369.464]
         - [0.0, 0.0, 1.0]
       dist_coeffs: [-0.0229736, 0.0262991, 0.000405298, 0.0000876571, -0.00801325]
+      width: 1280
+      height: 800
+ 
+  # 奥比中光 Gemini 336 双目相机
+  # 深度 + RGB 对齐，用于基于深度的 ArUco 位姿估计
+  orbbec_336:
+    type: orbbec
+    connection:
+      device_id: 0
+    color:
+      width: 1920
+      height: 1080
+      format: MJPG
+      fps: 30
+    depth:
+      width: 1280
+      height: 800
+      format: Y16
+      fps: 30
+      align_to_color: true
+      align_mode: SW_MODE
+      min_depth_mm: 100
+      max_depth_mm: 1200
+    intrinsics:
+      # 来源: /home/nvidia/Downloads/Intergration/stereo_camera_calib/yrq/extrinsic_v2.py
+      # 同一组内参也用于 yrq/pose_estimation/pix_2_base_new.py
+      camera_matrix:
+        - [1039.06, 0.0, 968.102]
+        - [0.0, 1038.75, 537.627]
+        - [0.0, 0.0, 1.0]
+      dist_coeffs: [0.0132058, -0.05741, -0.00126583, 0.000185338, 0.0346611]
+      width: 1920
+      height: 1080
+      
+  # 深度 + RGB 对齐，用于基于深度的 ArUco 位姿估计
+  orbbec_336l:
+    type: orbbec
+    connection:
+      device_id: 0
+    color:
+      width: 1280
+      height: 800
+      format: MJPG
+      fps: 15
+    depth:
+      width: 1280
+      height: 800
+      format: Y16
+      fps: 15
+      align_to_color: true
+      align_mode: SW_MODE
+      min_depth_mm: 100
+      max_depth_mm: 1200
+    intrinsics:
+      # 来源: /home/nvidia/Downloads/Intergration/stereo_camera_calib/yrq/extrinsic_v2.py
+      # 同一组内参也用于 yrq/pose_estimation/pix_2_base_new.py
+      camera_matrix:
+        - [609.135, 0.0, 645.761]
+        - [0.0, 609.093, 402.922]
+        - [0.0, 0.0, 1.0]
+      dist_coeffs: [-0.017984, 0.012115, -8.06388e-05, 0.000663266, -0.000178541]
       width: 1280
       height: 800
 

@@ -156,7 +156,7 @@ def multi_frame_detect(camera, detect_fn, n_frames, show_display=False,
     """
     all_results = []   # [(result_dict, frame), ...]
     for k in range(n_frames):
-        ok_f, frame = camera.read_frame(timeout=1.0)
+        ok_f, frame = camera.read_frame()
         if frame is None:
             continue
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
@@ -239,7 +239,7 @@ def move_with_display(robot, target_pose, timeout, camera=None,
         if status == 0:
             return True
         if show_display and camera is not None:
-            ok_f, frame = camera.read_frame(timeout=0)
+            ok_f, frame = camera.read_frame()
             if frame is not None:
                 small = cv2.resize(frame, (int(frame.shape[1] * disp_scale),
                                            int(frame.shape[0] * disp_scale)))
@@ -499,7 +499,7 @@ def main():
             t_end = time.monotonic() + args.settle_time
             frame = None
             while time.monotonic() < t_end:
-                ok_frame, frame = camera.read_frame(timeout=0.1)
+                ok_frame, frame = camera.read_frame()
                 if show_display and frame is not None:
                     small = cv2.resize(frame, (int(frame.shape[1] * disp_scale),
                                                int(frame.shape[0] * disp_scale)))

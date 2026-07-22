@@ -42,7 +42,9 @@ int PowerOn_PPmode(); //PP模式启动
 int GetForcecontrolState(void); //获取力控状态
 
 int ForceControl_OpenCover();
+int ForceControl_CloseCover();
 int return_the_gun();
+int get_the_gun();
 void AttachExternalCrpServices(void *robot, void *motion, void *file);
 void DetachExternalCrpServices();
 
@@ -546,8 +548,8 @@ struct Matrix6
 };
 
 // DH参数（与原Python版本完全一致）
-const double a_list[] = {0, 621.899, 559.067, 0, 0, 0};
-const double d_list[] = {0, 0, 0, -160.949, 119.425, 115.0};
+const double a_list[] = {0, 621.620, 559.133, 0, 0, 0};
+const double d_list[] = {0, 0, 0, -164.261, 119.327, 115.0};
 const double alpha_deg_list[] = {90, 0, 0, 90, 90, 0};
 const double offset_deg_list[] = {0, 0, -90, 90, -90, 0};
 const int N_JOINT = 6;
@@ -838,6 +840,7 @@ extern "C"
     // 声明C里的全局变量，类型必须和C里完全一致！
     extern double ChargeFinished;
     extern double g_MoveDistance;
+    extern double Force_record[6];
     void ResetForceControlRuntimeState(void);
 }
 
@@ -983,6 +986,57 @@ static bool start_program_allow_reuse(const char *program, int line, const char 
     return false;
 }
 
+static void prepare_path_mode_from_instruction(const char *context)
+{
+    if (g_motion)
+    {
+        printf("[%s] finalize Instruction before Path mode\n", context);
+        g_motion->finalize(Crp::EMotionType::Instruction);
+    }
+}
+
+static void cleanup_force_control_runtime(std::thread &read_thread,
+                                          std::thread &joint_thread,
+                                          std::thread &force_thread,
+                                          const char *filename,
+                                          bool keep_robot_session)
+{
+    printf("正在退出...\n");
+    gStopping = true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    printf("正在终止 simple_test 进程...\n");
+    system("ps aux | grep simple_test | grep -v grep | awk '{print $2}' | sudo xargs kill -9 2>/dev/null");
+    system("sudo pkill -9 simple_test 2>/dev/null");
+
+    if (read_thread.joinable())
+    {
+        read_thread.join();
+    }
+    printf("位姿读取已退出...\n");
+
+    if (joint_thread.joinable())
+    {
+        joint_thread.join();
+    }
+    if (force_thread.joinable())
+    {
+        force_thread.join();
+    }
+    printf("线程已关闭\n");
+
+    if (g_pose_log.is_open())
+    {
+        g_pose_log.close();
+        printf("位姿日志已保存至 %s\n", filename);
+    }
+
+    if (keep_robot_session)
+    {
+        printf("保留机器人会话，不执行伺服下电或断连\n");
+    }
+}
+
 void AttachExternalCrpServices(void *robot, void *motion, void *file)
 {
     g_robot = static_cast<Crp::IRobotService *>(robot);
@@ -1043,7 +1097,7 @@ void force_read_thread(const char *eth)
     {
         // 使用 poll 设置超时，每 100ms 检查一次退出标志
         int ret = poll(&fds, 1, 100);  // 100ms 超时
-        
+
         if (ret < 0)
         {
             // poll 错误
@@ -1054,7 +1108,7 @@ void force_read_thread(const char *eth)
             // 超时，继续检查退出标志
             continue;
         }
-        
+
         // 有数据可读
         if (fds.revents & POLLIN)
         {
@@ -1189,7 +1243,7 @@ void pose_read_thread()
                 // 1. 读取力数据（加锁复制）
                 float force[6];
                 {
-                    std::lock_guard<std::mutex> lock(g_force_mtx);
+                    //std::lock_guard<std::mutex> lock(g_force_mtx);
                     std::copy(g_force, g_force + 6, force);
                 }
 
@@ -1198,7 +1252,14 @@ void pose_read_thread()
                 double charge_finished = ChargeFinished;
                 double move_distance = g_MoveDistance;
 
-                // 3. 写入一行
+                double fx = Force_record[0];
+                double fy = Force_record[1];
+                double fz = Force_record[2];
+                double mx = Force_record[3];
+                double my = Force_record[4];
+                double mz = Force_record[5];
+
+                // 3. 写入一行  world_pos
                 std::lock_guard<std::mutex> lock(g_log_mtx);
                 g_pose_log << elapsed_ms << ","
                            << std::fixed << std::setprecision(3)
@@ -1206,8 +1267,8 @@ void pose_read_thread()
                            << world_pos[3] << "," << world_pos[4] << "," << world_pos[5] << ","
 
                            << std::setprecision(3) // 力数据保留3位小数
-                           << force[0] << "," << force[1] << "," << force[2] << ","
-                           << force[3] << "," << force[4] << "," << force[5] << ","
+                           << fx << "," << fy << "," << fz << ","
+                           << mx << "," << my << "," << mz << ","
 
                            << flag << ","
                            << std::setprecision(6) // 充电完成标志和移动距离保留6位
@@ -1293,9 +1354,9 @@ int ForceControl_demo()
     {                            // 使用 ::stat 调用全局函数
         ::mkdir(data_dir, 0777); // 使用 ::mkdir 创建目录
     }
-   
-    const char *ip ="192.168.1.133";
-    const char *eth = "eth1";
+
+    const char *ip ="192.168.1.12";
+    const char *eth = "eth2";
 
     // 初始化键盘（必须加）
     init_keyboard();
@@ -1310,6 +1371,8 @@ int ForceControl_demo()
     {
         return -1;
     }
+
+    ResetForceControlRuntimeState();
 
     // 获取当前时间
     auto now = std::chrono::system_clock::now();
@@ -1364,7 +1427,6 @@ int ForceControl_demo()
     {
         std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
-
     printf("开始 10ms 实时位姿控制，按 Ctrl+C 退出\n");
 
     // ===================== 启动异步读取线程 =====================
@@ -1400,27 +1462,27 @@ int ForceControl_demo()
             {
             case 'A':
             case 'a':
-                g_CFuncflagtest = 1;
+                //g_CFuncflagtest = 1;
                 printf("A键按下：g_CFuncflag = 1\n");
                 break;
             case 'S':
             case 's':
-                g_CFuncflagtest = 2;
+                //g_CFuncflagtest = 2;
                 printf("S键按下：g_CFuncflag = 2\n");
                 break;
             case 'D':
             case 'd':
-                g_CFuncflagtest = 3;
+                //g_CFuncflagtest = 3;
                 printf("D键按下：g_CFuncflag = 3\n");
                 break;
             case 'F':
             case 'f':
-                g_CFuncflagtest = 0;
+                //g_CFuncflagtest = 0;
                 printf("F键按下：g_CFuncflag = 0\n");
                 break;
             case 'G':
             case 'g':
-                g_CFuncflagtest = 4;
+                //g_CFuncflagtest = 4;
                 printf("G键按下：g_CFuncflag = 4\n");
                 break;
             case 'Q':
@@ -1465,7 +1527,7 @@ int ForceControl_demo()
         // 读取力
         double Forcesensor_input[6];
         {
-            std::lock_guard<std::mutex> l(g_force_mtx);
+            // std::lock_guard<std::mutex> l(g_force_mtx);
             std::copy(g_force, g_force + 6, Forcesensor_input);
         }
         Vector6 target_pose;
@@ -1494,7 +1556,7 @@ int ForceControl_demo()
             //  //按vector进行输出
             Vector6 ik_result = inverse_kinematics(target_pose, &init_joint, "euler");
             jnt_vector_t joint_path_test;
-            for (int i = 0; i < 2; i++)
+            for (int i = 0; i < 4; i++)
             {
                 Crp::SJointPosition point;
                 point.body[0] = ik_result[0];
@@ -1623,10 +1685,20 @@ int ForceControl_demo()
             double end_Ry = start_Ry + dry;
             double end_Rz = start_Rz + drz;
 
-            // 生成5个均匀间隔的插补点，机器人将每10ms执行一个点，50ms完成过渡
+            // 生成插补点，缓冲区空间足够时与新版保持一致预塞 2 个点，避免只收到单点时不真正起动。
             pos_vector_t joint_path;
             jnt_vector_t jnt_path;
-            for (int i = 0; i < 1; i++)
+            int sendnum = 0;
+            auto AvailPathBufferSize = g_motion->getAvailPathBufferSize();
+            if (AvailPathBufferSize >= 2040)
+            {
+                sendnum = 2;
+            }
+            else
+            {
+                sendnum = 1;
+            }
+            for (int i = 0; i < sendnum; i++)
             {
                 // 插值系数：5个点分4步，t从0到1，保证均匀间隔
                 // double t = i / 9.0;
@@ -1664,7 +1736,6 @@ int ForceControl_demo()
                 //     ik_result[0], ik_result[1], ik_result[2], ik_result[3], ik_result[4], ik_result[5]);
             }
 
-            auto AvailPathBufferSize = g_motion->getAvailPathBufferSize();
             // 打印
             // printf("可用空间:=%.2f \n", (float)AvailPathBufferSize);
 
@@ -1728,27 +1799,27 @@ int PowerOn_PPmode() //PP模式启动
      {                            // 使用 ::stat 调用全局函数
          ::mkdir(data_dir, 0777); // 使用 ::mkdir 创建目录
      }
-     
+
      const char *ip ="192.168.1.12";
      const char *eth = "eth2";
- 
+
      // 2. 注册退出信号
      signal(SIGINT, signal_handler);
      signal(SIGTERM, signal_handler);
      signal(SIGABRT, signal_handler);
- 
+
      if (!ensure_robot_session(ip, true))
      {
          return -1;
      }
- 
+
      // 获取当前时间
      auto now = std::chrono::system_clock::now();
      std::time_t now_c = std::chrono::system_clock::to_time_t(now);
      std::tm *tm_info = std::localtime(&now_c);
      char filename[256];
      std::strftime(filename, sizeof(filename), "data/robot_poses_%Y%m%d_%H%M%S.csv", tm_info);
- 
+
      // 打开位姿日志文件（文件名带时间戳）
      g_pose_log.open(filename, std::ios::out | std::ios::trunc);
      if (!g_pose_log.is_open())
@@ -1764,17 +1835,17 @@ int PowerOn_PPmode() //PP模式启动
                     << "CFuncflag,ChargeFinished,MoveDistance_m" << std::endl;
          printf("位姿日志将保存至 %s\n", filename);
      }
- 
+
      printf("跳过重复上下电，复用主流程机器人会话\n");
- 
+
      // ===================== 核心顺滑参数 =====================
      const auto CONTROL_PERIOD = std::chrono::milliseconds(10); //10ms 官方最优
      const double SMOOTH_KP = 0.2;                              //柔顺系数（0.1~0.3 越大响应越快）
      const double MAX_STEP = 0.5;                               //每10ms最大走 0.5mm（防止跳变）
- 
+
      // 全局保存上一帧发送点（保证轨迹连续）
      Crp::SRobotPosition g_last_send_point;
- 
+
      // 7. 设置速度与模式
      g_robot->setSpeedRatio(5);
      g_robot->setWorkMode(Crp::RM_Playing);
@@ -1784,7 +1855,7 @@ int PowerOn_PPmode() //PP模式启动
     //      printf("Fail to upload guidanceInst.pro\n");
     //      return -1;
     //  }
- 
+
      if (!start_program_allow_reuse("guidanceInst.pro", 0, "PowerOn_PPmode"))
      {
          printf("Fail to start program\n");
@@ -1796,38 +1867,38 @@ int PowerOn_PPmode() //PP模式启动
     //  {
     //      std::this_thread::sleep_for(std::chrono::microseconds(100));
     //  }
- 
+
     //  // ===================== 启动异步读取线程 =====================
     //  std::thread read_thread(pose_read_thread);
     //  std::thread force_therad(force_read_thread, eth);
     //  std::thread joint_thread(joint_read_thread); // 新增：关节角线程
- 
+
     //  // ===================== 核心下发循环：严格10ms周期 =====================
- 
+
     //  Crp::SRobotPosition target;
     //  Crp::SRobotPosition target_output;
     //  Crp::SInstMoveL movepoint;
     //  const int TOOL_NO = 10;
     //  const int USER_NO = 0;
     //  Crp::SRobotPosition sendpoint_last;
- 
+
     //  double world_pos[6] = {0};
     //  // 基准时间（保证绝对周期，而非相对睡眠）
     //  auto base_time = std::chrono::steady_clock::now();
     //  int index = 0;
     //  constexpr int kJointBufSize = 12;
     //  double cur_pos_joint[kJointBufSize] = {0};
- 
+
     //  g_CFuncflagtest = 1;
     //  gStopping = false;
- 
+
     //  while (!gStopping)
     //  {
- 
+
     //      // 1) 严格对齐10ms周期（绝对时间基准）
     //      base_time += std::chrono::milliseconds(10);
     //      std::this_thread::sleep_until(base_time);
- 
+
     //      // 2) 从缓冲区读取最新位姿（非阻塞）
     //      bool has_data = g_pose_buffer.read(world_pos);
     //      if (!has_data)
@@ -1847,7 +1918,7 @@ int PowerOn_PPmode() //PP模式启动
     //      target.Rx = world_pos[3];
     //      target.Ry = world_pos[4];
     //      target.Rz = world_pos[5];
- 
+
     //      std::vector<double> jnt_pos_input(6); // 初始化vector大小为6
     //      for (int i = 0; i < 6; i++)
     //      {
@@ -1866,7 +1937,7 @@ int PowerOn_PPmode() //PP模式启动
     //      target_pose[3] = target.Rx;
     //      target_pose[4] = target.Ry;
     //      target_pose[5] = target.Rz;
- 
+
     //      Vector6 init_joint;
     //      init_joint[0] = jnt_pos_input[0];
     //      init_joint[1] = jnt_pos_input[1];
@@ -1874,12 +1945,12 @@ int PowerOn_PPmode() //PP模式启动
     //      init_joint[3] = jnt_pos_input[3];
     //      init_joint[4] = jnt_pos_input[4];
     //      init_joint[5] = jnt_pos_input[5];
- 
+
     //      if (index > 2)
     //      {
     //          target = sendpoint_last;
     //      }
- 
+
     //      if (index < 1)
     //      {
     //          //  //按vector进行输出
@@ -1900,7 +1971,7 @@ int PowerOn_PPmode() //PP模式启动
     //          g_motion->sendPath(joint_path_test.data(), joint_path_test.size()); // 按vector
     //          Crp::EMovePathResult result = g_motion->movePath(5);
     //      }
- 
+
     //      // 动态步长调整
     //      if (g_CFuncflagtest == 3 && g_MoveDistance > 0.04) // 拔枪后半段
     //      {
@@ -1927,11 +1998,11 @@ int PowerOn_PPmode() //PP模式启动
     //          MAX_POS_DELTA = 0.1;
     //          MAX_ORI_DELTA = 0.005;
     //      }
- 
+
     //      printf("六维力传感器: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
     //          Forcesensor_input[0], Forcesensor_input[1], Forcesensor_input[2], Forcesensor_input[3], Forcesensor_input[4], Forcesensor_input[5]);
     //      // ==============================================================
- 
+
     //      // printf("位姿反馈: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
     //      //        target.x, target.y, target.z, target.Rx, target.Ry, target.Rz);
     //      // 确保已经读取到了真实位姿
@@ -1941,7 +2012,7 @@ int PowerOn_PPmode() //PP模式启动
     //          double Force_input[6] = {0}; // 测试虚拟力数组
     //          Force_input[2] = 50.0;
     //          double pose_input[6] = {0}; // 创建力控输入位姿数组
- 
+
     //          pose_input[0] = target.x / 1000.f;
     //          pose_input[1] = target.y / 1000.f;
     //          pose_input[2] = target.z / 1000.f;
@@ -1953,7 +2024,7 @@ int PowerOn_PPmode() //PP模式启动
     //          // printf("力控计算: X=%.2f Y=%.2f Z=%.2f roll=%.2f pitch=%.2f yaw=%.2f 状态=%.2f \n ",
     //          //        ForceControl_pos.X * 1000.f, ForceControl_pos.Y * 1000.f, ForceControl_pos.Z * 1000.f, ForceControl_pos.roll, ForceControl_pos.pitch, ForceControl_pos.yaw, ChargeFinished);
     //          printf("力控计算状态=%.2f \n ",ChargeFinished);
- 
+
     //          // //复制力控运行结果  单位m转换为mm
     //          target_output.x = ForceControl_pos.X * 1000.f;
     //          target_output.y = ForceControl_pos.Y * 1000.f;
@@ -1961,7 +2032,7 @@ int PowerOn_PPmode() //PP模式启动
     //          target_output.Rx = ForceControl_pos.roll;
     //          target_output.Ry = ForceControl_pos.pitch;
     //          target_output.Rz = ForceControl_pos.yaw;
- 
+
     //          // 起点：当前机器人实际位姿
     //          double start_x = target.x;
     //          double start_y = target.y;
@@ -1976,7 +2047,7 @@ int PowerOn_PPmode() //PP模式启动
     //          double raw_end_Rx = target_output.Rx;
     //          double raw_end_Ry = target_output.Ry;
     //          double raw_end_Rz = target_output.Rz;
- 
+
     //          // 计算原始变化量
     //          double dx = raw_end_x - start_x;
     //          double dy = raw_end_y - start_y;
@@ -1984,7 +2055,7 @@ int PowerOn_PPmode() //PP模式启动
     //          double drx = raw_end_Rx - start_Rx;
     //          double dry = raw_end_Ry - start_Ry;
     //          double drz = raw_end_Rz - start_Rz;
- 
+
     //          bool is_limited = false;
     //          // 位置变化量：按比例限幅（保持方向）
     //          double pos_distance = sqrt(dx * dx + dy * dy + dz * dz);
@@ -1996,7 +2067,7 @@ int PowerOn_PPmode() //PP模式启动
     //              dz = dz * scale;
     //              is_limited = true;
     //          }
- 
+
     //          // 姿态变化量：按比例限幅（保持方向）
     //          double ori_distance = sqrt(drx * drx + dry * dry + drz * drz);
     //          if (ori_distance > MAX_ORI_DELTA && ori_distance > 1e-6)
@@ -2007,7 +2078,7 @@ int PowerOn_PPmode() //PP模式启动
     //              drz = drz * scale;
     //              is_limited = true;
     //          }
- 
+
     //          // 得到限幅后的最终终点
     //          double end_x = start_x + dx;
     //          double end_y = start_y + dy;
@@ -2015,7 +2086,7 @@ int PowerOn_PPmode() //PP模式启动
     //          double end_Rx = start_Rx + drx;
     //          double end_Ry = start_Ry + dry;
     //          double end_Rz = start_Rz + drz;
- 
+
     //          // 生成5个均匀间隔的插补点，机器人将每10ms执行一个点，50ms完成过渡
     //          pos_vector_t joint_path;
     //          jnt_vector_t jnt_path;
@@ -2033,7 +2104,7 @@ int PowerOn_PPmode() //PP模式启动
     //              point.Ry = start_Ry + (end_Ry - start_Ry);
     //              point.Rz = start_Rz + (end_Rz - start_Rz);
     //              joint_path.emplace_back(point);
- 
+
     //              Vector6 target_pose;
     //              target_pose[0] = point.x;
     //              target_pose[1] = point.y;
@@ -2050,15 +2121,15 @@ int PowerOn_PPmode() //PP模式启动
     //              jnt.body[4] = ik_result[4];
     //              jnt.body[5] = ik_result[5];
     //              jnt_path.emplace_back(jnt);
- 
+
     //              sendpoint_last = point;
     //              // printf("实时下发: J1=%.3f J2=%.3f J3=%.3f J4=%.3f J5=%.3f J6=%.3f\n",
     //              //     ik_result[0], ik_result[1], ik_result[2], ik_result[3], ik_result[4], ik_result[5]);
     //          }
- 
+
     //          auto AvailPathBufferSize = g_motion->getAvailPathBufferSize();
     //          // printf("可用空间:=%.2f \n", (float)AvailPathBufferSize);
- 
+
     //          // 4) 单帧位姿下发
     //          // g_motion->sendPath(joint_path.data(), joint_path.size(), TOOL_NO, USER_NO);  //按位姿控制
     //          g_motion->sendPath(jnt_path.data(), jnt_path.size()); // 按关节角控制
@@ -2069,7 +2140,7 @@ int PowerOn_PPmode() //PP模式启动
     //          {
     //              printf("start moving success...\n");
     //          }
- 
+
     //          // 打印
     //          // printf("实时下发: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
     //          //     target_output.x, target_output.y, target_output.z, target_output.Rx, target_output.Ry, target_output.Rz);
@@ -2087,7 +2158,7 @@ int PowerOn_PPmode() //PP模式启动
     //      {
     //          gStopping = true;
     //      }
- 
+
     //  }
     //  if(ChargeFinished == 1)
     //  {
@@ -2097,9 +2168,9 @@ int PowerOn_PPmode() //PP模式启动
     //  {
     //      printf("插枪失败\n");
     //  }
-     
+
     g_motion->finalize(Crp::EMotionType::Instruction);
-    
+
     const char* program_now = g_robot->getProgramPath();
     if (program_now != nullptr) {
         printf("当前程序路径: %s\n", program_now);
@@ -2108,7 +2179,7 @@ int PowerOn_PPmode() //PP模式启动
     }
 
      printf("PP模式已启动\n");
- 
+
      return 0;
 }
 
@@ -2123,7 +2194,7 @@ int Forcecontrol_ChargeIn()
     {                            // 使用 ::stat 调用全局函数
         ::mkdir(data_dir, 0777); // 使用 ::mkdir 创建目录
     }
-    
+
     const char *ip ="192.168.1.12";
     const char *eth = "eth2";
 
@@ -2132,33 +2203,21 @@ int Forcecontrol_ChargeIn()
     signal(SIGTERM, signal_handler);
     signal(SIGABRT, signal_handler);
 
-    // 3. 初始化SDK
-    // if (!gLoader.initialize())
-    // {
-    //     printf("SDK初始化失败\n");
-    //     return -1;
-    // }
+    if (!ensure_robot_session(ip, true))
+    {
+        return -1;
+    }
 
-    // 4. 获取服务
-    // g_robot = gLoader.getService<Crp::IRobotService>(ID_ROBOT_SERVICE);
-    // g_motion = gLoader.getService<Crp::IMotionService>(ID_MOTION_SERVICE);
-    // g_file = gLoader.getService<Crp::IFileService>(ID_FILE_SERVICE);
-    // g_model = gLoader.getService<Crp::IModelService>(ID_MODEL_SERVICE);
+    auto now1 = std::chrono::system_clock::now();
+    auto ms1 = std::chrono::duration_cast<std::chrono::milliseconds>(now1.time_since_epoch()) % 1000;
+    std::time_t t1 = std::chrono::system_clock::to_time_t(now1);
+    printf("插枪启动时间：[%02d:%02d:%02d.%03lld]\n",
+            (int)localtime(&t1)->tm_hour,
+            (int)localtime(&t1)->tm_min,
+            (int)localtime(&t1)->tm_sec,
+            (long long int)ms1.count());
 
-    // if (!g_robot || !g_motion || !g_file)
-    // {
-    //     printf("获取服务失败\n");
-    //     return -1;
-    // }
-
-    // // 5. 连接机器人
-    // if (!g_robot->connect(ip))
-    // {
-    //     printf("连接机器人失败: %s\n", ip);
-    //     return -1;
-    // }
-    // printf("已连接机器人: %s\n", ip);
-
+    
     ResetForceControlRuntimeState();
 
     // 获取当前时间
@@ -2184,29 +2243,6 @@ int Forcecontrol_ChargeIn()
         printf("位姿日志将保存至 %s\n", filename);
     }
 
-    //  if (g_robot->isServoOn())
-    //  {
-    //      g_robot->servoPowerOff();
-    //  }
-
-    // // //6. 清错误 + 伺服上电
-    // g_robot->clearError();
-    // if (!g_robot->isServoOn())
-    // {
-    //     if (!g_robot->servoPowerOn())
-    //     {
-    //         printf("伺服上电失败\n");
-    //         return -1;
-    //     }
-    //     // 等待伺服真正就绪
-    //     for (int i = 0; i < 50; ++i)
-    //     {
-    //         if (g_robot->isServoOn())
-    //             break;
-    //         std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    //     }
-    // }
-    // printf("伺服已上电\n");
 
     // ===================== 核心顺滑参数 =====================
     const auto CONTROL_PERIOD = std::chrono::milliseconds(10); // 10ms 官方最优
@@ -2217,15 +2253,18 @@ int Forcecontrol_ChargeIn()
     Crp::SRobotPosition g_last_send_point;
 
     // 7. 设置速度与模式
-    g_robot->setSpeedRatio(5);
+    //g_robot->setSpeedRatio(5);
 
     //**************在线模式切换部分*******************/
-    //g_motion->finalize(Crp::EMotionType::Instruction);
+    // 清理上次残留的位置引导状态（防止 Ctrl+C 异常退出后状态未重置）
+    g_motion->finalize(Crp::EMotionType::Path);
+    g_motion->finalize(Crp::EMotionType::Instruction);
     g_robot->stopProgram();//暂停程序
+    g_robot->clearError();
     g_robot->setWorkMode(Crp::RM_Manual); //切换teach模式
     g_robot->stopProgram();
     g_robot->setWorkMode(Crp::RM_Playing); //切换play模式
-    
+
     const char* program_now = g_robot->getProgramPath();
     if (program_now != nullptr) {
         printf("当前程序路径: %s\n", program_now);
@@ -2243,6 +2282,7 @@ int Forcecontrol_ChargeIn()
     {
         return -1;
     }
+    prepare_path_mode_from_instruction("Forcecontrol_ChargeIn->guidancePos");
 
     if (!g_robot->startProgram("guidancePos.pro", 0))
     {
@@ -2250,51 +2290,67 @@ int Forcecontrol_ChargeIn()
         return -1;
     }
 
-    
+
     const char* program_now2 = g_robot->getProgramPath();
     if (program_now2 != nullptr) {
         printf("当前程序路径: %s\n", program_now2);
     } else {
         printf("未获取到程序路径\n");
     }
+
    
-    // int p_status = g_robot->getProgramStatus();
-    // printf("current program status: %d\n",p_status);
-    // if(p_status == Crp::EProgramStatus::PS_Stop){
-    //     if (!g_robot->startProgram("guidancePos.pro", 0))
-    //     {
-    //         printf("Fail to start program\n");
-    //         return -1;
-    //     }
-    // }else if(p_status == Crp::EProgramStatus::PS_Pause){
-    //     if (!g_robot->resumeProgram("guidancePos.pro"))
-    //     {
-    //         printf("Fail to resume program\n");
-    //         return -1;
-    //     }
-    // }else{
-    //     printf("program has running\n");
-    //     // if (!g_robot->stopProgram())
-    //     // {
-    //     //     printf("Fail to stop program\n");
-    //     //     return -1;
-    //     // }
-    //     return 0;
-    // }
 
     /****************已切换CSP模式***************** */
     while (!g_motion->isReady(Crp::EMotionType::Path))
     {
         std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
+    const char *ready_program = g_robot->getProgramPath();
+    printf("[ChargeIn] path ready: available=%d ready_path=%d ready_inst=%d max_buf=%zu avail_buf=%zu program=%s\n",
+           g_motion->isAvailable() ? 1 : 0,
+           g_motion->isReady(Crp::EMotionType::Path) ? 1 : 0,
+           g_motion->isReady(Crp::EMotionType::Instruction) ? 1 : 0,
+           g_motion->getMaxPathBufferSize(),
+           g_motion->getAvailPathBufferSize(),
+           ready_program ? ready_program : "(null)");
 
     printf("开始 10ms 实时位姿控制，按 Ctrl+C 退出\n");
     // ===================== 启动异步读取线程 =====================
-    std::thread read_thread(pose_read_thread);
-    std::thread force_therad(force_read_thread, eth);
-    std::thread joint_thread(joint_read_thread); // 新增：关节角线程
+    gStopping = false;
+    std::thread read_thread2(pose_read_thread);
+    std::thread force_therad2(force_read_thread, eth);
+    // 预读关节角，避免 index=0 时 IK 初始猜测为全零
+    {
+        double initial_joint[12] = {0};
+        if (g_robot->getCurrentPosition(Crp::CS_Joint, initial_joint, 12)) {
+            g_joint_buffer.write(initial_joint);
+            printf("[ChargeIn] 预读关节角: %.2f %.2f %.2f %.2f %.2f %.2f\n",
+                   initial_joint[0], initial_joint[1], initial_joint[2],
+                   initial_joint[3], initial_joint[4], initial_joint[5]);
+        } else {
+            printf("[ChargeIn] 警告：预读关节角失败，IK 初始猜测可能不准\n");
+        }
+    }
+    std::thread joint_thread2(joint_read_thread); // 新增：关节角线程
     // ===================== 核心下发循环：严格10ms周期 =====================
-
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+    bool forcecheck = false;
+    while (!forcecheck)
+    {
+        // 力反馈数据检测
+        double Forcesensor_check[6];
+        {
+            std::lock_guard<std::mutex> l(g_force_mtx);
+            std::copy(g_force, g_force + 6, Forcesensor_check);
+        }
+        if(fabs(Forcesensor_check[0])>0.001f&&fabs(Forcesensor_check[1])>0.001f)
+        {
+            forcecheck = true;
+        }
+        // printf("六维力传感器Forcesensor_check: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
+        //      Forcesensor_check[0], Forcesensor_check[1], Forcesensor_check[2], Forcesensor_check[3], Forcesensor_check[4], Forcesensor_check[5]);
+        //std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     Crp::SRobotPosition target;
     Crp::SRobotPosition target_output;
     Crp::SInstMoveL movepoint;
@@ -2311,6 +2367,16 @@ int Forcecontrol_ChargeIn()
 
     g_CFuncflagtest = 1;
     gStopping = false;
+    int count = 0;
+
+    auto now3 = std::chrono::system_clock::now();
+    auto ms3 = std::chrono::duration_cast<std::chrono::milliseconds>(now3.time_since_epoch()) % 1000;
+    std::time_t t3 = std::chrono::system_clock::to_time_t(now3);
+    printf("插枪开始时间：[%02d:%02d:%02d.%03lld]\n",
+            (int)localtime(&t3)->tm_hour,
+            (int)localtime(&t3)->tm_min,
+            (int)localtime(&t3)->tm_sec,
+            (long long int)ms3.count());
 
     while (!gStopping)
     {
@@ -2373,31 +2439,40 @@ int Forcecontrol_ChargeIn()
 
         if (index < 1)
         {
-            //  //按vector进行输出
+           // 逐帧预填充 + burst：每帧发 1 个静止点，共 40 帧（400ms）
+            // index==0 额外 burst 40 点：后续 CSP 会话控制器热启动，逐帧无法积累 buffer
+            // 用 continue 跳过力控，让控制器消费完预填充后再启动力控
             Vector6 ik_result = inverse_kinematics(target_pose, &init_joint, "euler");
-            jnt_vector_t joint_path_test;
-            for (int i = 0; i < 2; i++)
+            jnt_vector_t jnt_prefill;
+            for (int i = 0; i < 4; i++)
             {
-                Crp::SJointPosition point;
-                point.body[0] = ik_result[0];
-                point.body[1] = ik_result[1];
-                point.body[2] = ik_result[2];
-                point.body[3] = ik_result[3];
-                point.body[4] = ik_result[4];
-                point.body[5] = ik_result[5];
-                joint_path_test.emplace_back(point);
-                //  sendpoint_last = point;
+                Crp::SJointPosition pt;
+                for (int k = 0; k < 6; k++)
+                {
+                    pt.body[k] = ik_result[k];
+                } 
+                jnt_prefill.emplace_back(pt);
+                printf("初始下发点位: X=%.2f Y=%.2f Z=%.2f roll=%.2f pitch=%.2f yaw=%.2f\n ",
+            ik_result[0], ik_result[1], ik_result[2], ik_result[3], ik_result[4], ik_result[5]);
             }
-            g_motion->sendPath(joint_path_test.data(), joint_path_test.size()); // 按vector
+            g_motion->sendPath(jnt_prefill.data(), jnt_prefill.size());
             Crp::EMovePathResult result = g_motion->movePath(5);
+            if (index == 0) {
+                printf("[ChargeOut:init] movePath=%d(%s) avail=%zu\n",
+                       static_cast<int>(result), MovePathResultStr(result),
+                       g_motion->getAvailPathBufferSize());
+            }
+            // sendpoint_last = target;
+            index++;
+            continue;   // 跳过力控，让控制器有时间消费预填充
         }
 
         // 动态步长调整
-        if (g_CFuncflagtest == 3 && g_MoveDistance > 0.04) // 拔枪后半段
+        if (g_CFuncflagtest == 3 && g_MoveDistance > 0.035) // 拔枪后半段
         {
             // MAX_POS_DELTA = 0.2;
             // 基于行程线性增加步长
-            MAX_POS_DELTA = 0.05f + 3.6364f * (g_MoveDistance - 0.04f);
+            MAX_POS_DELTA = 0.05f + 4.6364f * (g_MoveDistance - 0.04f);
             if (MAX_POS_DELTA > 0.25f)
             {
                 MAX_POS_DELTA = 0.25f;
@@ -2406,17 +2481,22 @@ int Forcecontrol_ChargeIn()
             {
                 MAX_POS_DELTA = 0.05f;
             }
-            MAX_ORI_DELTA = 0.005;
+            MAX_ORI_DELTA = 0.025;
         }
         else if (g_CFuncflagtest == 4) // 零力模式
         {
             MAX_POS_DELTA = 0.15;
             MAX_ORI_DELTA = 0.02;
         }
+        else if(g_CFuncflagtest == 1 && g_MoveDistance < 0.03) //插枪前半段
+        {
+            MAX_POS_DELTA = 0.15;
+            MAX_ORI_DELTA = 0.025;
+        }
         else
         {
-            MAX_POS_DELTA = 0.1;
-            MAX_ORI_DELTA = 0.005;
+            MAX_POS_DELTA = 0.10;
+            MAX_ORI_DELTA = 0.025;
         }
 
         // printf("六维力传感器: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
@@ -2452,6 +2532,12 @@ int Forcecontrol_ChargeIn()
             target_output.Rx = ForceControl_pos.roll;
             target_output.Ry = ForceControl_pos.pitch;
             target_output.Rz = ForceControl_pos.yaw;
+
+            if((ChargeFinished == 1)&&count>2) //插枪完成
+            {
+                // target_output.Rx+=count*0.02f;
+                // MAX_ORI_DELTA = 0.05;
+            }
 
             // 起点：当前机器人实际位姿
             double start_x = target.x;
@@ -2507,9 +2593,21 @@ int Forcecontrol_ChargeIn()
             double end_Ry = start_Ry + dry;
             double end_Rz = start_Rz + drz;
 
-            // 生成5个均匀间隔的插补点，机器人将每10ms执行一个点，50ms完成过渡
             pos_vector_t joint_path;
             jnt_vector_t jnt_path;
+            int sendnum = 0;
+            auto AvailPathBufferSize = g_motion->getAvailPathBufferSize();
+            if (AvailPathBufferSize >= 2020)
+            {
+                sendnum = 1;
+            }
+            else if ((AvailPathBufferSize <= 2020) && (AvailPathBufferSize >= 2010))
+            {
+                sendnum = 1;
+            }
+            else{
+                sendnum = 1;
+            }
             for (int i = 0; i < 1; i++)
             {
                 // 插值系数：5个点分4步，t从0到1，保证均匀间隔
@@ -2541,19 +2639,36 @@ int Forcecontrol_ChargeIn()
                 jnt.body[4] = ik_result[4];
                 jnt.body[5] = ik_result[5];
                 jnt_path.emplace_back(jnt);
+            //     printf("初始下发点位: X=%.2f Y=%.2f Z=%.2f roll=%.2f pitch=%.2f yaw=%.2f\n ",
+            // ik_result[0], ik_result[1], ik_result[2], ik_result[3], ik_result[4], ik_result[5]);
 
                 sendpoint_last = point;
                 // printf("实时下发: J1=%.3f J2=%.3f J3=%.3f J4=%.3f J5=%.3f J6=%.3f\n",
                 //     ik_result[0], ik_result[1], ik_result[2], ik_result[3], ik_result[4], ik_result[5]);
             }
 
-            auto AvailPathBufferSize = g_motion->getAvailPathBufferSize();
-            //printf("可用空间:=%.2f \n", (float)AvailPathBufferSize);
-
             // 4) 单帧位姿下发
             //g_motion->sendPath(joint_path.data(), joint_path.size(), TOOL_NO, USER_NO);  //按位姿控制
-            g_motion->sendPath(jnt_path.data(), jnt_path.size()); // 按关节角控制
+            bool send_ok = !jnt_path.empty() && g_motion->sendPath(jnt_path.data(), jnt_path.size()); // 按关节角控制
             Crp::EMovePathResult result = g_motion->movePath(5);
+
+            // 安全检查：buffer 持续不消费 = CSP 异常
+            // if (g_motion->getAvailPathBufferSize() >= 2047 && index > 60) {
+            //     printf("[ChargeIn] FATAL: avail>=2047 at index=%d, CSP stalled. Aborting.\n", index);
+            //     gStopping = true;
+            //     continue;
+            // }
+
+            if (index % 100 == 0) {  // 采样输出，每100次(1秒)打印一次
+                printf("[ChargeIn] send_ok=%d movePath=%d(%s) avail=%zu target=(%.3f, %.3f, %.3f, %.3f, %.3f, %.3f) charge=%.2f\n",
+                       send_ok ? 1 : 0,
+                       static_cast<int>(result),
+                       MovePathResultStr(result),
+                       g_motion->getAvailPathBufferSize(),
+                       target_output.x, target_output.y, target_output.z,
+                       target_output.Rx, target_output.Ry, target_output.Rz,
+                       ChargeFinished);
+            }
             index++;
             if (result == Crp::EMovePathResult::Success)
             {
@@ -2564,9 +2679,9 @@ int Forcecontrol_ChargeIn()
             // printf("实时下发: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
             //     target_output.x, target_output.y, target_output.z, target_output.Rx, target_output.Ry, target_output.Rz);
             // printf("%.2f", ChargeFinished);
-            auto now = std::chrono::system_clock::now();
-            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()) % 1000;
-            std::time_t t = std::chrono::system_clock::to_time_t(now);
+            // auto now = std::chrono::system_clock::now();
+            // auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()) % 1000;
+            // std::time_t t = std::chrono::system_clock::to_time_t(now);
             // printf("[%02d:%02d:%02d.%03lld]\n",
             //        (int)localtime(&t)->tm_hour,
             //        (int)localtime(&t)->tm_min,
@@ -2575,7 +2690,11 @@ int Forcecontrol_ChargeIn()
         }
         if(ChargeFinished == 1 || ChargeFinished == 2) //插枪完成
         {
-            gStopping = true;
+            count++;
+            if(count>15)
+            {
+                gStopping = true;
+            }
         }
     }
     if(ChargeFinished == 1)
@@ -2586,20 +2705,36 @@ int Forcecontrol_ChargeIn()
     {
         printf("插枪失败\n");
     }
+    auto now4 = std::chrono::system_clock::now();
+    auto ms4 = std::chrono::duration_cast<std::chrono::milliseconds>(now4.time_since_epoch()) % 1000;
+    std::time_t t4 = std::chrono::system_clock::to_time_t(now4);
+    printf("插枪动作结束时间：[%02d:%02d:%02d.%03lld]\n",
+            (int)localtime(&t4)->tm_hour,
+            (int)localtime(&t4)->tm_min,
+            (int)localtime(&t4)->tm_sec,
+            (long long int)ms4.count());
+    // 状态刷新：进入插枪保持态，使后续 ChargeOut 可从 ChargeFinished=6 初始化。
+    for(int j=0;j<5;j++)
+    {
+        g_CFuncflagtest = 2;
+        double pose_input_res[6] = {0};
+        double force_input_res[6] = {0};
+        ForceControlFunZYX2(force_input_res, pose_input_res, g_CFuncflagtest);
+    }
 
     //**************在线模式切换部分****************** */
     g_motion->finalize(Crp::EMotionType::Path); //结束发送点位
     while (g_motion->getAvailPathBufferSize() < 2047)
     {
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        std::this_thread::sleep_for(std::chrono::microseconds(1000));
     }
     g_motion->finalize(Crp::EMotionType::Path); //结束发送点位
-    std::this_thread::sleep_for(std::chrono::microseconds(100));
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
     g_robot->stopProgram();//暂停程序
     g_robot->setWorkMode(Crp::RM_Manual); //切换teach模式
     g_robot->stopProgram();
     g_robot->setWorkMode(Crp::RM_Playing); //切换play模式
-    
+
     //启动PP模式
     // int p_status = g_robot->getProgramStatus();
     // const char* program_now = g_robot->getProgramPath();
@@ -2609,96 +2744,36 @@ int Forcecontrol_ChargeIn()
     //     printf("未获取到程序路径\n");
     // }
 
-     if (!g_file->upload("data/guidanceInst.pro", "guidanceInst.pro"))
+    /****************已切换PP模式***************** */
+    
+
+    int restore_status = 0;
+    if (!g_file->upload("data/guidanceInst.pro", "guidanceInst.pro"))
     {
         printf("Fail to upload guidanceInst.pro\n");
-        return -1;
+        restore_status = -1;
     }
-    if (!ensure_servo_ready_for_program_start("Forcecontrol_ChargeIn->guidanceInst"))
+    else if (!ensure_servo_ready_for_program_start("Forcecontrol_ChargeIn->guidanceInst"))
     {
-        return -1;
+        restore_status = -1;
     }
+    else if (!g_robot->startProgram("guidanceInst.pro", 0))
+    {
+        printf("Fail to start program  PP mode\n");
+        restore_status = -1;
+    }
+    cleanup_force_control_runtime(read_thread2, joint_thread2, force_therad2, filename, false);
 
-    if (!g_robot->startProgram("guidanceInst.pro", 0))
-    {
-         printf("Fail to start program  PP mode\n");
-         return -1;
-    }
-
-    // const char* program_now2 = g_robot->getProgramPath();
-    // if (program_now2 != nullptr) {
-    //     printf("当前程序路径: %s\n", program_now2);
-    // } else {
-    //     printf("未获取到程序路径\n");
-    // }
-    
-     /****************已切换PP模式***************** */
-    // ===================== 退出清理 =======主循环中计算得到了力控插补路径 ==============
-    printf("正在退出...\n");
-    // 等待读取线程退出
-    if (read_thread.joinable())
-    {
-        read_thread.join();
-    }
-    printf("位姿读取已退出...\n");
-    // 在 Forcecontrol_ChargeIn 函数最后，线程 join 之前添加
-    // 设置退出标志
-    gStopping = true;
-    // 2. 等待一小段时间让线程自然退出
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    // 3. 使用 sudo 强制终止 simple_test 进程
-    printf("正在终止 simple_test 进程...\n");
-    // 获取 simple_test 进程的 PID 并杀死
-    system("ps aux | grep simple_test | grep -v grep | awk '{print $2}' | sudo xargs kill -9 2>/dev/null");
-    // 或者直接使用 pkill with sudo
-    system("sudo pkill -9 simple_test 2>/dev/null");
-
-    // 4. 等待线程退出（带超时）
-    auto wait_with_timeout = [](std::thread& t, const char* name, int timeout_ms) {
-        if (t.joinable()) {
-            auto start = std::chrono::steady_clock::now();
-            while (std::chrono::duration_cast<std::chrono::milliseconds>(
-                   std::chrono::steady_clock::now() - start).count() < timeout_ms)
-            {
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
-                if (!t.joinable()) return true;
-            }
-            if (t.joinable()) {
-                printf("警告: %s 线程超时，分离线程\n", name);
-                t.detach();
-                return false;
-            }
-        }
-        return true;
-    };
-    printf("等待关节角读取线程退出...\n");
-    wait_with_timeout(joint_thread, "joint_read", 1000);
-    printf("等待力传感器线程退出...\n");
-    wait_with_timeout(force_therad, "force_read", 2000);
-    if (joint_thread.joinable())
-    {
-        joint_thread.join();
-    }
-    if (force_therad.joinable())
-    {
-        force_therad.join();
-    }
-    printf("线程已关闭\n");
-    // 在等待 read_thread 之后
-    if (g_pose_log.is_open())
-    {
-        g_pose_log.close();
-        printf("位姿日志已保存至 %s\n", filename);
-    }
-
-    // if (g_robot->isServoOn())
-    // {
-    //     g_robot->servoPowerOff();
-    // }
-    // g_robot->disconnect();
+    auto now2 = std::chrono::system_clock::now();
+    auto ms2 = std::chrono::duration_cast<std::chrono::milliseconds>(now2.time_since_epoch()) % 1000;
+    std::time_t t2 = std::chrono::system_clock::to_time_t(now2);
+    printf("插枪结束时间：[%02d:%02d:%02d.%03lld]\n",
+            (int)localtime(&t2)->tm_hour,
+            (int)localtime(&t2)->tm_min,
+            (int)localtime(&t2)->tm_sec,
+            (long long int)ms2.count());
     printf("已退出\n");
-
-    return 0;
+    return restore_status;
 }
 
 int ForceControl_Poseadjust()
@@ -2710,7 +2785,7 @@ int ForceControl_Poseadjust()
     {                            // 使用 ::stat 调用全局函数
         ::mkdir(data_dir, 0777); // 使用 ::mkdir 创建目录
     }
-    
+
     const char *ip ="192.168.1.12";
     const char *eth = "eth2";
 
@@ -2752,7 +2827,7 @@ int ForceControl_Poseadjust()
 
     // 7. 设置速度与模式
     g_robot->setSpeedRatio(5);
-
+    
     // //**************在线模式切换部分*******************/
     // g_motion->finalize(Crp::EMotionType::Instruction);
     // g_robot->stopProgram();//暂停程序
@@ -2927,7 +3002,7 @@ int ForceControl_Poseadjust()
             pose_input[3] = target.Rx;
             pose_input[4] = target.Ry;
             pose_input[5] = target.Rz;
-            EulerAngles2 ForceControl_pos = ForceControlFunZYX2(Force_input, pose_input, g_CFuncflagtest); // 力控函数 EulerAngles2为笛卡尔位姿结构体
+            EulerAngles2 ForceControl_pos = ForceControlFunZYX2(Forcesensor_input, pose_input, g_CFuncflagtest); // 力控函数 EulerAngles2为笛卡尔位姿结构体
             // 打印
             // printf("力控计算: X=%.2f Y=%.2f Z=%.2f roll=%.2f pitch=%.2f yaw=%.2f 状态=%.2f \n ",
             //        ForceControl_pos.X * 1000.f, ForceControl_pos.Y * 1000.f, ForceControl_pos.Z * 1000.f, ForceControl_pos.roll, ForceControl_pos.pitch, ForceControl_pos.yaw, ChargeFinished);
@@ -2995,10 +3070,20 @@ int ForceControl_Poseadjust()
             double end_Ry = start_Ry + dry;
             double end_Rz = start_Rz + drz;
 
-            // 生成5个均匀间隔的插补点，机器人将每10ms执行一个点，50ms完成过渡
+            // 与新版保持一致：缓冲空间充足时一次多送 2 个点，避免只剩单点时轨迹不连续。
             pos_vector_t joint_path;
             jnt_vector_t jnt_path;
-            for (int i = 0; i < 1; i++)
+            int sendnum = 0;
+            auto AvailPathBufferSize = g_motion->getAvailPathBufferSize();
+            if (AvailPathBufferSize >= 2040)
+            {
+                sendnum = 2;
+            }
+            else
+            {
+                sendnum = 1;
+            }
+            for (int i = 0; i < sendnum; i++)
             {
                 // 插值系数：5个点分4步，t从0到1，保证均匀间隔
                 // double t = i / 9.0;
@@ -3035,7 +3120,6 @@ int ForceControl_Poseadjust()
                 //     ik_result[0], ik_result[1], ik_result[2], ik_result[3], ik_result[4], ik_result[5]);
             }
 
-            auto AvailPathBufferSize = g_motion->getAvailPathBufferSize();
             // printf("可用空间:=%.2f \n", (float)AvailPathBufferSize);
 
             // 4) 单帧位姿下发
@@ -3071,7 +3155,7 @@ int ForceControl_Poseadjust()
     {
         printf("调整完成\n");
     }
-    
+
     //**************在线模式切换部分****************** */
     // g_motion->finalize(Crp::EMotionType::Path); //结束发送点位
     // while (g_motion->getAvailPathBufferSize() < 2047)
@@ -3084,7 +3168,7 @@ int ForceControl_Poseadjust()
     // g_robot->setWorkMode(Crp::RM_Manual); //切换teach模式
     // g_robot->stopProgram();
     // g_robot->setWorkMode(Crp::RM_Playing); //切换play模式
-    
+
     //启动PP模式
     // int p_status = g_robot->getProgramStatus();
     // const char* program_now = g_robot->getProgramPath();
@@ -3111,7 +3195,7 @@ int ForceControl_Poseadjust()
     // } else {
     //     printf("未获取到程序路径\n");
     // }
-    
+
      /****************已切换PP模式***************** */
     // ===================== 退出清理 =======主循环中计算得到了力控插补路径 ==============
     printf("正在退出...\n");
@@ -3186,7 +3270,7 @@ int Forcecontrol_ChargeOut()
     {                            // 使用 ::stat 调用全局函数
         ::mkdir(data_dir, 0777); // 使用 ::mkdir 创建目录
     }
-    
+
     const char *ip ="192.168.1.12";
     const char *eth = "eth2";
 
@@ -3194,6 +3278,21 @@ int Forcecontrol_ChargeOut()
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
     signal(SIGABRT, signal_handler);
+
+    if (!ensure_robot_session(ip, true))
+    {
+        return -1;
+    }
+
+    auto now1 = std::chrono::system_clock::now();
+    auto ms1 = std::chrono::duration_cast<std::chrono::milliseconds>(now1.time_since_epoch()) % 1000;
+    std::time_t t1 = std::chrono::system_clock::to_time_t(now1);
+    printf("拔枪启动时间：[%02d:%02d:%02d.%03lld]\n",
+            (int)localtime(&t1)->tm_hour,
+            (int)localtime(&t1)->tm_min,
+            (int)localtime(&t1)->tm_sec,
+            (long long int)ms1.count());
+
 
     // 获取当前时间
     auto now = std::chrono::system_clock::now();
@@ -3227,11 +3326,14 @@ int Forcecontrol_ChargeOut()
     Crp::SRobotPosition g_last_send_point;
 
     // 7. 设置速度与模式
-    g_robot->setSpeedRatio(5);
+    //g_robot->setSpeedRatio(5);
 
     //**************在线模式切换部分*******************/
+    // 清理上次残留的位置引导状态（防止 Ctrl+C 异常退出后状态未重置）
+    // g_motion->finalize(Crp::EMotionType::Path);
     g_motion->finalize(Crp::EMotionType::Instruction);
     g_robot->stopProgram();//暂停程序
+    // g_robot->clearError();
     g_robot->setWorkMode(Crp::RM_Manual); //切换teach模式
     g_robot->stopProgram();
     g_robot->setWorkMode(Crp::RM_Playing); //切换play模式
@@ -3241,10 +3343,11 @@ int Forcecontrol_ChargeOut()
         printf("Fail to upload guidancePos.pro\n");
         return -1;
     }
-    if (!ensure_servo_ready_for_program_start("ForceControl_Poseadjust->guidancePos"))
+    if (!ensure_servo_ready_for_program_start("Forcecontrol_ChargeOut->guidancePos"))
     {
         return -1;
     }
+    prepare_path_mode_from_instruction("Forcecontrol_ChargeOut->guidancePos");
 
     if (!g_robot->startProgram("guidancePos.pro", 0))
     {
@@ -3259,10 +3362,41 @@ int Forcecontrol_ChargeOut()
 
     printf("开始 10ms 实时位姿控制，按 Ctrl+C 退出\n");
     // ===================== 启动异步读取线程 =====================
+    gStopping = false;
     std::thread read_thread(pose_read_thread);
     std::thread force_therad(force_read_thread, eth);
+    // 预读关节角，避免 index=0 时 IK 初始猜测为全零
+    {
+        double initial_joint[12] = {0};
+        if (g_robot->getCurrentPosition(Crp::CS_Joint, initial_joint, 12)) {
+            g_joint_buffer.write(initial_joint);
+            printf("[ChargeOut] 预读关节角: %.2f %.2f %.2f %.2f %.2f %.2f\n",
+                   initial_joint[0], initial_joint[1], initial_joint[2],
+                   initial_joint[3], initial_joint[4], initial_joint[5]);
+        } else {
+            printf("[ChargeOut] 警告：预读关节角失败，IK 初始猜测可能不准\n");
+        }
+    }
     std::thread joint_thread(joint_read_thread); // 新增：关节角线程
     // ===================== 核心下发循环：严格10ms周期 =====================
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+    bool forcecheck = false;
+    while (!forcecheck)
+    {
+        // 力反馈数据检测
+        double Forcesensor_check[6];
+        {
+            std::lock_guard<std::mutex> l(g_force_mtx);
+            std::copy(g_force, g_force + 6, Forcesensor_check);
+        }
+        if(fabs(Forcesensor_check[0])>0.001f&&fabs(Forcesensor_check[1])>0.001f)
+        {
+            forcecheck = true;
+        }
+        // printf("六维力传感器Forcesensor_check: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
+        //      Forcesensor_check[0], Forcesensor_check[1], Forcesensor_check[2], Forcesensor_check[3], Forcesensor_check[4], Forcesensor_check[5]);
+        std::this_thread::sleep_for(std::chrono::microseconds(10));
+    }
 
     Crp::SRobotPosition target;
     Crp::SRobotPosition target_output;
@@ -3281,11 +3415,20 @@ int Forcecontrol_ChargeOut()
     g_CFuncflagtest = 3;
     gStopping = false;
 
+    auto now3 = std::chrono::system_clock::now();
+    auto ms3 = std::chrono::duration_cast<std::chrono::milliseconds>(now3.time_since_epoch()) % 1000;
+    std::time_t t3 = std::chrono::system_clock::to_time_t(now3);
+    printf("拔枪开始时间：[%02d:%02d:%02d.%03lld]\n",
+            (int)localtime(&t3)->tm_hour,
+            (int)localtime(&t3)->tm_min,
+            (int)localtime(&t3)->tm_sec,
+            (long long int)ms3.count());
+
     while (!gStopping)
     {
 
         // 1) 严格对齐10ms周期（绝对时间基准）
-        base_time += std::chrono::milliseconds(8);
+        base_time += std::chrono::milliseconds(10);
         std::this_thread::sleep_until(base_time);
 
         // 2) 从缓冲区读取最新位姿（非阻塞）
@@ -3342,10 +3485,1135 @@ int Forcecontrol_ChargeOut()
 
         if (index < 1)
         {
+            // 逐帧预填充 + burst：每帧发 1 个静止点，共 40 帧（400ms）
+            // index==0 额外 burst 40 点：后续 CSP 会话控制器热启动，逐帧无法积累 buffer
+            // 用 continue 跳过力控，让控制器消费完预填充后再启动力控
+            Vector6 ik_result = inverse_kinematics(target_pose, &init_joint, "euler");
+            jnt_vector_t jnt_prefill;
+            for (int i = 0; i < 5; i++)
+            {
+                Crp::SJointPosition pt;
+                for (int k = 0; k < 6; k++) pt.body[k] = ik_result[k];
+                jnt_prefill.emplace_back(pt);
+            }
+            g_motion->sendPath(jnt_prefill.data(), jnt_prefill.size());
+            Crp::EMovePathResult result = g_motion->movePath(5);
+            if (index == 0) {
+                printf("[ChargeOut:init] movePath=%d(%s) avail=%zu\n",
+                       static_cast<int>(result), MovePathResultStr(result),
+                       g_motion->getAvailPathBufferSize());
+            }
+            // sendpoint_last = target;
+            index++;
+            continue;   // 跳过力控，让控制器有时间消费预填充
+        }
+
+        // 动态步长调整
+        if (g_CFuncflagtest == 3 && g_MoveDistance > 0.025) // 拔枪后半段
+        {
+            // MAX_POS_DELTA = 0.2;
+            // 基于行程线性增加步长
+            MAX_POS_DELTA = 0.1f + 28.6364f * (g_MoveDistance - 0.025f);
+            if (MAX_POS_DELTA > 1.55f)
+            {
+                MAX_POS_DELTA = 1.55f;
+            }
+            if (MAX_POS_DELTA < 0.05f)
+            {
+                MAX_POS_DELTA = 0.05f;
+            }
+            MAX_ORI_DELTA = 0.025;
+        }
+        else if (g_CFuncflagtest == 4) // 零力模式
+        {
+            MAX_POS_DELTA = 0.15;
+            MAX_ORI_DELTA = 0.02;
+        }
+        else
+        {
+            MAX_POS_DELTA = 0.12;
+            MAX_ORI_DELTA = 0.025;
+        }
+
+        if(g_CFuncflagtest == 3 && g_MoveDistance > 0.14)
+        {
+            // 减速阶段
+            MAX_POS_DELTA = -110.f*g_MoveDistance+16.6f;
+            if (MAX_POS_DELTA > 1.0f)
+            {
+                MAX_POS_DELTA = 1.f;
+            }
+            if (MAX_POS_DELTA < 0.05f)
+            {
+                MAX_POS_DELTA = 0.05f;
+            }
+            MAX_ORI_DELTA = 0.025;
+        }
+
+        // printf("六维力传感器: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
+        //     Forcesensor_input[0], Forcesensor_input[1], Forcesensor_input[2], Forcesensor_input[3], Forcesensor_input[4], Forcesensor_input[5]);
+        // ==============================================================
+
+        // printf("位姿反馈: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
+        //        target.x, target.y, target.z, target.Rx, target.Ry, target.Rz);
+        // 确保已经读取到了真实位姿
+        if ((abs(target.x - 0.f) > 0.001))
+        {
+            // //力控输入
+            double Force_input[6] = {0}; // 测试虚拟力数组
+            Force_input[2] = 50.0;
+            double pose_input[6] = {0}; // 创建力控输入位姿数组
+
+            pose_input[0] = target.x / 1000.f;
+            pose_input[1] = target.y / 1000.f;
+            pose_input[2] = target.z / 1000.f;
+            pose_input[3] = target.Rx;
+            pose_input[4] = target.Ry;
+            pose_input[5] = target.Rz;
+            EulerAngles2 ForceControl_pos = ForceControlFunZYX2(Forcesensor_input, pose_input, g_CFuncflagtest); // 力控函数 EulerAngles2为笛卡尔位姿结构体
+            // 打印
+            // printf("力控计算: X=%.2f Y=%.2f Z=%.2f roll=%.2f pitch=%.2f yaw=%.2f 状态=%.2f \n ",
+            //        ForceControl_pos.X * 1000.f, ForceControl_pos.Y * 1000.f, ForceControl_pos.Z * 1000.f, ForceControl_pos.roll, ForceControl_pos.pitch, ForceControl_pos.yaw, ChargeFinished);
+            //printf("力控计算状态=%.2f \n ",ChargeFinished);
+
+            // //复制力控运行结果  单位m转换为mm
+            target_output.x = ForceControl_pos.X * 1000.f;
+            target_output.y = ForceControl_pos.Y * 1000.f;
+            target_output.z = ForceControl_pos.Z * 1000.f;
+            target_output.Rx = ForceControl_pos.roll;
+            target_output.Ry = ForceControl_pos.pitch;
+            target_output.Rz = ForceControl_pos.yaw;
+
+            // 起点：当前机器人实际位姿
+            double start_x = target.x;
+            double start_y = target.y;
+            double start_z = target.z;
+            double start_Rx = target.Rx;
+            double start_Ry = target.Ry;
+            double start_Rz = target.Rz;
+            // 终点：力控计算得到的目标位姿（单位转换：米转毫米）
+            double raw_end_x = target_output.x;
+            double raw_end_y = target_output.y;
+            double raw_end_z = target_output.z;
+            double raw_end_Rx = target_output.Rx;
+            double raw_end_Ry = target_output.Ry;
+            double raw_end_Rz = target_output.Rz;
+
+            // 计算原始变化量
+            double dx = raw_end_x - start_x;
+            double dy = raw_end_y - start_y;
+            double dz = raw_end_z - start_z;
+            double drx = raw_end_Rx - start_Rx;
+            double dry = raw_end_Ry - start_Ry;
+            double drz = raw_end_Rz - start_Rz;
+
+            bool is_limited = false;
+            // 位置变化量：按比例限幅（保持方向）
+            double pos_distance = sqrt(dx * dx + dy * dy + dz * dz);
+            if (pos_distance > MAX_POS_DELTA && pos_distance > 1e-6) // 避免除零
+            {
+                double scale = MAX_POS_DELTA / pos_distance;
+                dx = dx * scale;
+                dy = dy * scale;
+                dz = dz * scale;
+                is_limited = true;
+            }
+
+            // 姿态变化量：按比例限幅（保持方向）
+            double ori_distance = sqrt(drx * drx + dry * dry + drz * drz);
+            if (ori_distance > MAX_ORI_DELTA && ori_distance > 1e-6)
+            {
+                double scale = MAX_ORI_DELTA / ori_distance;
+                drx = drx * scale;
+                dry = dry * scale;
+                drz = drz * scale;
+                is_limited = true;
+            }
+
+            // 得到限幅后的最终终点
+            double end_x = start_x + dx;
+            double end_y = start_y + dy;
+            double end_z = start_z + dz;
+            double end_Rx = start_Rx + drx;
+            double end_Ry = start_Ry + dry;
+            double end_Rz = start_Rz + drz;
+
+            // 按旧版节奏补点，避免路径缓冲被控制器持续消费后补给不足。
+            pos_vector_t joint_path;
+            jnt_vector_t jnt_path;
+            int sendnum = 0;
+            auto AvailPathBufferSize = g_motion->getAvailPathBufferSize();
+            if (AvailPathBufferSize >= 2020)
+            {
+                sendnum = 2;
+            }
+            else
+            {
+                sendnum = 1;
+            }
+            for (int i = 0; i < sendnum; i++)
+            {
+                // 插值系数：5个点分4步，t从0到1，保证均匀间隔
+                // double t = i / 9.0;
+                double t = i / 1.0;
+                Crp::SRobotPosition point;
+                // 对6个位姿维度分别做线性插补
+                point.x = start_x + (end_x - start_x);
+                point.y = start_y + (end_y - start_y); // 此时指令执行在 GuidancePosInit，机器人完成初始化，等待外部命令的数据和启动。
+                point.z = start_z + (end_z - start_z);
+                point.Rx = start_Rx + (end_Rx - start_Rx);
+                point.Ry = start_Ry + (end_Ry - start_Ry);
+                point.Rz = start_Rz + (end_Rz - start_Rz);
+                joint_path.emplace_back(point);
+
+
+                // if(index < 20)
+                // {
+                //     point.Rx+=0.01;
+                //     point.z+=0.2;
+                // }   
+
+                Vector6 target_pose;
+                target_pose[0] = point.x;
+                target_pose[1] = point.y;
+                target_pose[2] = point.z;
+                target_pose[3] = point.Rx;
+                target_pose[4] = point.Ry;
+                target_pose[5] = point.Rz;
+
+                Vector6 ik_result = inverse_kinematics(target_pose, &init_joint, "euler");
+                Crp::SJointPosition jnt;
+                jnt.body[0] = ik_result[0];
+                jnt.body[1] = ik_result[1];
+                jnt.body[2] = ik_result[2];
+                jnt.body[3] = ik_result[3];
+                jnt.body[4] = ik_result[4];
+                jnt.body[5] = ik_result[5];
+                jnt_path.emplace_back(jnt);
+                sendpoint_last = point;
+                // printf("实时下发: J1=%.3f J2=%.3f J3=%.3f J4=%.3f J5=%.3f J6=%.3f\n",
+                //     ik_result[0], ik_result[1], ik_result[2], ik_result[3], ik_result[4], ik_result[5]);
+            }
+
+            // printf("可用空间:=%.2f \n", (float)AvailPathBufferSize);
+            // 4) 单帧位姿下发
+            //g_motion->sendPath(joint_path.data(), joint_path.size(), TOOL_NO, USER_NO);  //按位姿控制
+            bool send_ok = !jnt_path.empty() && g_motion->sendPath(jnt_path.data(), jnt_path.size()); // 按关节角控制
+            Crp::EMovePathResult result = g_motion->movePath(5);
+
+            // 安全检查：buffer 持续不消费 = CSP 异常
+            if (g_motion->getAvailPathBufferSize() >= 2047 && index > 60) {
+                printf("[ChargeOut] FATAL: avail>=2047 at index=%d, CSP stalled. Aborting.\n", index);
+                gStopping = true;
+                continue;
+            }
+
+            if (index % 100 == 0) {  // 采样输出，每100次(1秒)打印一次
+                printf("[ChargeOut] send_ok=%d movePath=%d(%s) avail=%zu target=(%.3f, %.3f, %.3f, %.3f, %.3f, %.3f) charge=%.2f move=%.4f\n",
+                       send_ok ? 1 : 0,
+                       static_cast<int>(result),
+                       MovePathResultStr(result),
+                       g_motion->getAvailPathBufferSize(),
+                       target_output.x, target_output.y, target_output.z,
+                       target_output.Rx, target_output.Ry, target_output.Rz,
+                       ChargeFinished,
+                       g_MoveDistance);
+            }
+            index++;
+            if (result == Crp::EMovePathResult::Success)
+            {
+                printf("start moving success...\n");
+            }
+
+            // 打印
+            // printf("实时下发: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
+            //     target_output.x, target_output.y, target_output.z, target_output.Rx, target_output.Ry, target_output.Rz);
+            // printf("%.2f", ChargeFinished);
+            auto now = std::chrono::system_clock::now();
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()) % 1000;
+            std::time_t t = std::chrono::system_clock::to_time_t(now);
+            // printf("[%02d:%02d:%02d.%03lld]\n",
+            //        (int)localtime(&t)->tm_hour,
+            //        (int)localtime(&t)->tm_min,
+            //        (int)localtime(&t)->tm_sec,
+            //        (long long int)ms.count());
+        }
+        if(ChargeFinished == 4 || ChargeFinished == 5) //插枪完成
+        {
+            gStopping = true;
+        }
+    }
+    if(ChargeFinished == 4)
+    {
+        printf("拔枪完成\n");
+    }
+    if(ChargeFinished == 5)
+    {
+        printf("拔枪失败\n");
+    }
+    auto now4 = std::chrono::system_clock::now();
+    auto ms4 = std::chrono::duration_cast<std::chrono::milliseconds>(now4.time_since_epoch()) % 1000;
+    std::time_t t4 = std::chrono::system_clock::to_time_t(now4);
+    printf("拔枪动作结束时间：[%02d:%02d:%02d.%03lld]\n",
+            (int)localtime(&t4)->tm_hour,
+            (int)localtime(&t4)->tm_min,
+            (int)localtime(&t4)->tm_sec,
+            (long long int)ms4.count());
+    //状态刷新
+    for(int j=0;j<5;j++)
+    {
+        g_CFuncflagtest = 0;
+        double pose_input_res[6] = {0};
+        double force_input_res[6] = {0};
+        ForceControlFunZYX2(force_input_res, pose_input_res, g_CFuncflagtest);
+    }
+
+    //**************在线模式切换部分****************** */
+    g_motion->finalize(Crp::EMotionType::Path); //结束发送点位
+    while (g_motion->getAvailPathBufferSize() < 2047)
+    {
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    g_motion->finalize(Crp::EMotionType::Path); //结束发送点位
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+    g_robot->stopProgram();//暂停程序
+    g_robot->setWorkMode(Crp::RM_Manual); //切换teach模式
+    g_robot->stopProgram();
+    g_robot->setWorkMode(Crp::RM_Playing); //切换play模式
+
+    //启动PP模式
+    // int p_status = g_robot->getProgramStatus();
+    // const char* program_now = g_robot->getProgramPath();
+    // if (program_now != nullptr) {
+    //     printf("当前程序路径: %s\n", program_now);
+    // } else {
+    //     printf("未获取到程序路径\n");
+    // }
+
+    /****************已切换PP模式***************** */
+   
+
+    int restore_status = 0;
+    if (!g_file->upload("data/guidanceInst.pro", "guidanceInst.pro"))
+    {
+        printf("Fail to upload guidanceInst.pro\n");
+        restore_status = -1;
+    }
+    else if (!ensure_servo_ready_for_program_start("Forcecontrol_ChargeOut->guidanceInst"))
+    {
+        restore_status = -1;
+    }
+    else if (!g_robot->startProgram("guidanceInst.pro", 0))
+    {
+        printf("Fail to start program  PP mode\n");
+        restore_status = -1;
+    }
+    cleanup_force_control_runtime(read_thread, joint_thread, force_therad, filename, false);
+
+    auto now2 = std::chrono::system_clock::now();
+    auto ms2 = std::chrono::duration_cast<std::chrono::milliseconds>(now2.time_since_epoch()) % 1000;
+    std::time_t t2 = std::chrono::system_clock::to_time_t(now2);
+    printf("拔枪结束时间：[%02d:%02d:%02d.%03lld]\n",
+            (int)localtime(&t2)->tm_hour,
+            (int)localtime(&t2)->tm_min,
+            (int)localtime(&t2)->tm_sec,
+            (long long int)ms2.count());
+    printf("已退出\n");
+    return restore_status;
+}
+
+
+int ForceControl_OpenCover()
+{
+    // 确保 data 目录存在
+    const char *data_dir = "data";
+    struct stat st;
+    if (::stat(data_dir, &st) != 0)
+    {                            // 使用 ::stat 调用全局函数
+        ::mkdir(data_dir, 0777); // 使用 ::mkdir 创建目录
+    }
+    
+ 
+    const char *ip ="192.168.1.12";
+    const char *eth = "eth2";
+
+    // 2. 注册退出信号
+    signal(SIGINT, signal_handler);
+    signal(SIGTERM, signal_handler);
+    signal(SIGABRT, signal_handler);
+
+    if (!ensure_robot_session(ip, true))
+    {
+        return -1;
+    }
+
+    // 获取当前时间
+    auto now = std::chrono::system_clock::now();
+    std::time_t now_c = std::chrono::system_clock::to_time_t(now);
+    std::tm *tm_info = std::localtime(&now_c);
+    char filename[256];
+    std::strftime(filename, sizeof(filename), "data/robot_poses_%Y%m%d_%H%M%S.csv", tm_info);
+
+    // 打开位姿日志文件（文件名带时间戳）
+    g_pose_log.open(filename, std::ios::out | std::ios::trunc);
+    if (!g_pose_log.is_open())
+    {
+        printf("警告：无法创建位姿日志文件 filename\n");
+    }
+    else
+    {
+        // g_pose_log << "timestamp_ms,x_mm,y_mm,z_mm,Rx_deg,Ry_deg,Rz_deg" << std::endl;   //原代码，只读取并记录位姿
+        //
+        g_pose_log << "timestamp_ms,x_mm,y_mm,z_mm,Rx_deg,Ry_deg,Rz_deg,"
+                   << "fx_N,fy_N,fz_N,mx_Nm,my_Nm,mz_Nm,"
+                   << "CFuncflag,ChargeFinished,MoveDistance_m" << std::endl;
+        printf("位姿日志将保存至 %s\n", filename);
+    }
+
+    printf("跳过重复上下电，复用主流程机器人会话\n");
+
+    // ===================== 核心顺滑参数 =====================
+    const auto CONTROL_PERIOD = std::chrono::milliseconds(10); // 10ms 官方最优
+    const double SMOOTH_KP = 0.2;                              // 柔顺系数（0.1~0.3 越大响应越快）
+    const double MAX_STEP = 0.5;                               // 每10ms最大走 0.5mm（防止跳变）
+
+    // 全局保存上一帧发送点（保证轨迹连续）
+    Crp::SRobotPosition g_last_send_point;
+
+    // 7. 设置速度与模式
+    g_robot->setSpeedRatio(5);
+
+    // // 清理上次残留的位置引导状态（防止 Ctrl+C 异常退出后状态未重置）
+    // g_motion->finalize(Crp::EMotionType::Path);
+    g_motion->finalize(Crp::EMotionType::Instruction);
+    g_robot->stopProgram();
+    // g_robot->clearError();
+    g_robot->setWorkMode(Crp::RM_Manual);
+    g_robot->stopProgram();
+    g_robot->setWorkMode(Crp::RM_Playing);
+
+    if (!g_file->upload("data/guidancePos.pro", "guidancePos.pro"))
+    {
+        printf("Fail to upload guidancePos.pro\n");
+        return -1;
+    }
+
+    if (!ensure_servo_ready_for_program_start("ForceControl_OpenCover->guidancePos"))
+    {
+        return -1;
+    }
+    prepare_path_mode_from_instruction("ForceControl_OpenCover->guidancePos");
+
+    if (!g_robot->startProgram("guidancePos.pro", 0))
+    {
+        printf("Fail to start program\n");
+        return -1;
+    }
+
+    while (!g_motion->isReady(Crp::EMotionType::Path))
+    {
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+
+    printf("开始 10ms 实时位姿控制，按 Ctrl+C 退出\n");
+    gStopping = false;
+    // ===================== 启动异步读取线程 =====================
+    std::thread read_thread(pose_read_thread);
+    std::thread force_therad(force_read_thread, eth);
+    // // 预读关节角，避免 index=0 时 IK 初始猜测为全零
+    {
+        double initial_joint[12] = {0};
+        if (g_robot->getCurrentPosition(Crp::CS_Joint, initial_joint, 12)) {
+            g_joint_buffer.write(initial_joint);
+            printf("[OpenCover] 预读关节角: %.2f %.2f %.2f %.2f %.2f %.2f\n",
+                   initial_joint[0], initial_joint[1], initial_joint[2],
+                   initial_joint[3], initial_joint[4], initial_joint[5]);
+        } else {
+            printf("[OpenCover] 警告：预读关节角失败，IK 初始猜测可能不准\n");
+        }
+    }
+    std::thread joint_thread(joint_read_thread); // 新增：关节角线程
+
+    // ===================== 核心下发循环：严格10ms周期 =====================
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+    bool forcecheck = false;
+    int8_t forcecheck_cnt = 0;
+    double Forcesensor_Lastcheck[6];
+        {
+            std::lock_guard<std::mutex> l(g_force_mtx);
+            std::copy(g_force, g_force + 6, Forcesensor_Lastcheck);
+        }
+    while (!forcecheck)
+    {
+        // 力反馈数据检测
+        double Forcesensor_check[6];
+        {
+            std::lock_guard<std::mutex> l(g_force_mtx);
+            std::copy(g_force, g_force + 6, Forcesensor_check);
+        }
+        if(fabs(Forcesensor_check[0]-Forcesensor_Lastcheck[0])>0.001f && fabs(Forcesensor_check[2]-Forcesensor_Lastcheck[2])>0.001f)
+        {
+            forcecheck = true;
+        }
+        // printf("六维力传感器Forcesensor_check: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
+        //      Forcesensor_check[0], Forcesensor_check[1], Forcesensor_check[2], Forcesensor_check[3], Forcesensor_check[4], Forcesensor_check[5]);
+        // for(int i=0;i<6;i++){
+        //     Forcesensor_Lastcheck[i] = Forcesensor_check[i];
+        // }
+        // forcecheck_cnt++;
+        // if (forcecheck_cnt > 500)
+        // {
+        //     printf("六维力传感器数据异常");
+        //     break;          
+        // } 
+        std::this_thread::sleep_for(std::chrono::microseconds(10));
+    }
+
+    Crp::SRobotPosition target;
+    Crp::SRobotPosition target_output;
+    Crp::SInstMoveL movepoint;
+    const int TOOL_NO = 10;
+    const int USER_NO = 0;
+    Crp::SRobotPosition sendpoint_last;
+
+    double world_pos[6] = {0};
+    // 基准时间（保证绝对周期，而非相对睡眠）
+    auto base_time = std::chrono::steady_clock::now();
+    int index = 0;
+    constexpr int kJointBufSize = 12;
+    double cur_pos_joint[kJointBufSize] = {0};
+
+    g_CFuncflagtest = 5;
+    gStopping = false;
+
+    while (!gStopping)
+    {
+
+        // 1) 严格对齐10ms周期（绝对时间基准）
+        base_time += std::chrono::milliseconds(10);
+        std::this_thread::sleep_until(base_time);
+
+        // 2) 从缓冲区读取最新位姿（非阻塞）
+        bool has_data = g_pose_buffer.read(world_pos);
+        if (!has_data)
+        {
+            printf("警告：未读取到新位姿，使用上一帧数据\n");
+            // 无新数据时可复用上次的world_pos，避免断流
+        }
+        if (g_CFuncflagtest == 1 || g_CFuncflagtest == 3)
+        {
+            // printf("插枪/拔枪行程：%.4f\n", g_MoveDistance);
+        }
+        g_joint_buffer.read(cur_pos_joint); // 直接读，不判断返回值
+        // 3) 构造目标位姿
+        target.x = world_pos[0];
+        target.y = world_pos[1];
+        target.z = world_pos[2];
+        target.Rx = world_pos[3];
+        target.Ry = world_pos[4];
+        target.Rz = world_pos[5];
+
+        std::vector<double> jnt_pos_input(6); // 初始化vector大小为6
+        for (int i = 0; i < 6; i++)
+        {
+            jnt_pos_input[i] = cur_pos_joint[i];
+        }
+        // 读取力
+        double Forcesensor_input[6];
+        {
+            std::lock_guard<std::mutex> l(g_force_mtx);
+            std::copy(g_force, g_force + 6, Forcesensor_input);
+        }
+        Vector6 target_pose;
+        target_pose[0] = target.x;
+        target_pose[1] = target.y;
+        target_pose[2] = target.z;
+        target_pose[3] = target.Rx;
+        target_pose[4] = target.Ry;
+        target_pose[5] = target.Rz;
+
+        Vector6 init_joint;
+        init_joint[0] = jnt_pos_input[0];
+        init_joint[1] = jnt_pos_input[1];
+        init_joint[2] = jnt_pos_input[2];
+        init_joint[3] = jnt_pos_input[3];
+        init_joint[4] = jnt_pos_input[4];
+        init_joint[5] = jnt_pos_input[5];
+
+        if (index > 2)
+        {
+            target = sendpoint_last;
+        }
+
+        if (index < 1)
+        {
+            // 逐帧预填充 + burst：每帧发 1 个静止点，共 40 帧（400ms）
+            // index==0 额外 burst 40 点：后续 CSP 会话控制器热启动，逐帧无法积累 buffer
+            // 用 continue 跳过力控，让控制器消费完预填充后再启动力控
+            Vector6 ik_result = inverse_kinematics(target_pose, &init_joint, "euler");
+            jnt_vector_t jnt_prefill;
+            for (int i = 0; i < 5; i++)
+            {
+                Crp::SJointPosition pt;
+                for (int k = 0; k < 6; k++) pt.body[k] = ik_result[k];
+                printf("初始下发点位: X=%.2f Y=%.2f Z=%.2f roll=%.2f pitch=%.2f yaw=%.2f \n",
+            ik_result[0], ik_result[1], ik_result[2], ik_result[3], ik_result[4], ik_result[5]);
+                jnt_prefill.emplace_back(pt);
+            }
+            g_motion->sendPath(jnt_prefill.data(), jnt_prefill.size());
+            
+            Crp::EMovePathResult result = g_motion->movePath(5);
+            if (index == 0) {
+                printf("[ChargeOut:init] movePath=%d(%s) avail=%zu\n",
+                       static_cast<int>(result), MovePathResultStr(result),
+                       g_motion->getAvailPathBufferSize());
+            }
+            // sendpoint_last = target;
+            index++;
+            continue;   // 跳过力控，让控制器有时间消费预填充
+        }
+
+        // 动态步长调整
+        if (g_CFuncflagtest == 5 && g_MoveDistance > 0.04) // 拔枪后半段
+        {
+            // MAX_POS_DELTA = 0.2;
+            // 基于行程线性增加步长
+            MAX_POS_DELTA = 0.05f + 3.6364f * (g_MoveDistance - 0.04f);
+            if (MAX_POS_DELTA > 0.25f)
+            {
+                MAX_POS_DELTA = 0.25f;
+            }
+            if (MAX_POS_DELTA < 0.05f)
+            {
+                MAX_POS_DELTA = 0.05f;
+            }
+            MAX_ORI_DELTA = 0.005;
+        }
+        else if (g_CFuncflagtest == 4) // 零力模式
+        {
+            MAX_POS_DELTA = 0.15;
+            MAX_ORI_DELTA = 0.02;
+        }
+        else
+        {
+            MAX_POS_DELTA = 0.12;
+            MAX_ORI_DELTA = 0.006;
+        }
+
+        // printf("六维力传感器: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
+        //     Forcesensor_input[0], Forcesensor_input[1], Forcesensor_input[2], Forcesensor_input[3], Forcesensor_input[4], Forcesensor_input[5]);
+        // ==============================================================
+
+        // printf("位姿反馈: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
+        //        target.x, target.y, target.z, target.Rx, target.Ry, target.Rz);
+        // 确保已经读取到了真实位姿
+        if ((abs(target.x - 0.f) > 0.001))
+        {
+            // //力控输入
+            double Force_input[6] = {0}; // 测试虚拟力数组
+            Force_input[2] = 50.0;
+            double pose_input[6] = {0}; // 创建力控输入位姿数组
+
+            pose_input[0] = target.x / 1000.f;
+            pose_input[1] = target.y / 1000.f;
+            pose_input[2] = target.z / 1000.f;
+            pose_input[3] = target.Rx;
+            pose_input[4] = target.Ry;
+            pose_input[5] = target.Rz;
+            EulerAngles2 ForceControl_pos = ForceControlFunZYX2(Forcesensor_input, pose_input, g_CFuncflagtest); // 力控函数 EulerAngles2为笛卡尔位姿结构体
+            // 打印
+            // printf("力控计算: X=%.2f Y=%.2f Z=%.2f roll=%.2f pitch=%.2f yaw=%.2f 状态=%.2f \n ",
+            // ForceControl_pos.X * 1000.f, ForceControl_pos.Y * 1000.f, ForceControl_pos.Z * 1000.f, ForceControl_pos.roll, ForceControl_pos.pitch, ForceControl_pos.yaw, ChargeFinished);
+            // printf("力控计算状态=%.2f \n ",ChargeFinished);
+
+            // //复制力控运行结果  单位m转换为mm
+            target_output.x = ForceControl_pos.X * 1000.f;
+            target_output.y = ForceControl_pos.Y * 1000.f;
+            target_output.z = ForceControl_pos.Z * 1000.f;
+            target_output.Rx = ForceControl_pos.roll;
+            target_output.Ry = ForceControl_pos.pitch;
+            target_output.Rz = ForceControl_pos.yaw;
+
+            // 起点：当前机器人实际位姿
+            double start_x = target.x;
+            double start_y = target.y;
+            double start_z = target.z;
+            double start_Rx = target.Rx;
+            double start_Ry = target.Ry;
+            double start_Rz = target.Rz;
+            // 终点：力控计算得到的目标位姿（单位转换：米转毫米）
+            double raw_end_x = target_output.x;
+            double raw_end_y = target_output.y;
+            double raw_end_z = target_output.z;
+            double raw_end_Rx = target_output.Rx;
+            double raw_end_Ry = target_output.Ry;
+            double raw_end_Rz = target_output.Rz;
+
+            // 计算原始变化量
+            double dx = raw_end_x - start_x;
+            double dy = raw_end_y - start_y;
+            double dz = raw_end_z - start_z;
+            double drx = raw_end_Rx - start_Rx;
+            double dry = raw_end_Ry - start_Ry;
+            double drz = raw_end_Rz - start_Rz;
+
+            bool is_limited = false;
+            // 位置变化量：按比例限幅（保持方向）
+            double pos_distance = sqrt(dx * dx + dy * dy + dz * dz);
+            if (pos_distance > MAX_POS_DELTA && pos_distance > 1e-6) // 避免除零
+            {
+                double scale = MAX_POS_DELTA / pos_distance;
+                dx = dx * scale;
+                dy = dy * scale;
+                dz = dz * scale;
+                is_limited = true;
+            }
+
+            // 姿态变化量：按比例限幅（保持方向）
+            double ori_distance = sqrt(drx * drx + dry * dry + drz * drz);
+            if (ori_distance > MAX_ORI_DELTA && ori_distance > 1e-6)
+            {
+                double scale = MAX_ORI_DELTA / ori_distance;
+                drx = drx * scale;
+                dry = dry * scale;
+                drz = drz * scale;
+                is_limited = true;
+            }
+
+            // 得到限幅后的最终终点
+            double end_x = start_x + dx;
+            double end_y = start_y + dy;
+            double end_z = start_z + dz;
+            double end_Rx = start_Rx + drx;
+            double end_Ry = start_Ry + dry;
+            double end_Rz = start_Rz + drz;
+
+            // 按旧版节奏补点，避免路径缓冲被控制器持续消费后补给不足。
+            pos_vector_t joint_path;
+            jnt_vector_t jnt_path;
+            int sendnum = 0;
+            auto AvailPathBufferSize = g_motion->getAvailPathBufferSize();
+            // printf("AvailPathBufferSize = %d\n", AvailPathBufferSize);
+            if (AvailPathBufferSize > 2030)
+            {
+                sendnum = 1;
+            }
+            else if(AvailPathBufferSize <= 2030 && AvailPathBufferSize >= 2020)
+            {
+                sendnum = 1;
+            }
+            else{
+                sendnum = 1;
+            }
+            for (int i = 1; i < (sendnum + 1); i++)
+            {
+                // 插值系数：5个点分4步，t从0到1，保证均匀间隔
+                // double t = i / 9.0;
+                double t = i / sendnum;
+                Crp::SRobotPosition point;
+                // 对6个位姿维度分别做线性插补
+                point.x = start_x + t * (end_x - start_x);
+                point.y = start_y + t * (end_y - start_y); // 此时指令执行在 GuidancePosInit，机器人完成初始化，等待外部命令的数据和启动。
+                point.z = start_z + t * (end_z - start_z);
+                point.Rx = start_Rx + t * (end_Rx - start_Rx);
+                point.Ry = start_Ry + t * (end_Ry - start_Ry);
+                point.Rz = start_Rz + t * (end_Rz - start_Rz);
+                joint_path.emplace_back(point);
+
+                Vector6 target_pose;
+                target_pose[0] = point.x;
+                target_pose[1] = point.y;
+                target_pose[2] = point.z;
+                target_pose[3] = point.Rx;
+                target_pose[4] = point.Ry;
+                target_pose[5] = point.Rz;
+                Vector6 ik_result = inverse_kinematics(target_pose, &init_joint, "euler");
+                Crp::SJointPosition jnt;
+                jnt.body[0] = ik_result[0];
+                jnt.body[1] = ik_result[1];
+                jnt.body[2] = ik_result[2];
+                jnt.body[3] = ik_result[3];
+                jnt.body[4] = ik_result[4];
+                jnt.body[5] = ik_result[5];
+                jnt_path.emplace_back(jnt);
+                printf("初始下发点位: X=%.2f Y=%.2f Z=%.2f roll=%.2f pitch=%.2f yaw=%.2f \n",
+            ik_result[0], ik_result[1], ik_result[2], ik_result[3], ik_result[4], ik_result[5]);
+
+                sendpoint_last = point;
+                // printf("实时下发: J1=%.3f J2=%.3f J3=%.3f J4=%.3f J5=%.3f J6=%.3f\n",
+                //     ik_result[0], ik_result[1], ik_result[2], ik_result[3], ik_result[4], ik_result[5]);
+            }
+
+            // printf("可用空间:=%.2f \n", (float)AvailPathBufferSize);
+
+            // 4) 单帧位姿下发
+            // g_motion->sendPath(joint_path.data(), joint_path.size(), TOOL_NO, USER_NO);  //按位姿控制
+            bool send_ok = !jnt_path.empty() && g_motion->sendPath(jnt_path.data(), jnt_path.size()); // 按关节角控制
+            // g_motion->sendPath(&target, 1 , TOOL_NO, USER_NO);  //按vector发送
+            Crp::EMovePathResult result = g_motion->movePath(5);
+
+            // 安全检查：buffer 持续不消费 = CSP 异常
+            // if (g_motion->getAvailPathBufferSize() >= 2047 && index > 60) {
+            //     printf("[OpenCover] FATAL: avail>=2047 at index=%d, CSP stalled. Aborting.\n", index);
+            //     gStopping = true;
+            //     continue;
+            // }
+
+            if (index % 100 == 0) {  // 采样输出，每100次(1秒)打印一次
+                printf("[OpenCover] send_ok=%d movePath=%d(%s) avail=%zu target=(%.3f, %.3f, %.3f, %.3f, %.3f, %.3f) charge=%.2f\n",
+                       send_ok ? 1 : 0,
+                       static_cast<int>(result),
+                       MovePathResultStr(result),
+                       g_motion->getAvailPathBufferSize(),
+                       target_output.x, target_output.y, target_output.z,
+                       target_output.Rx, target_output.Ry, target_output.Rz,
+                       ChargeFinished);
+            }
+            index++;
+            if (result == Crp::EMovePathResult::Success)
+            {
+                printf("start moving success...\n");
+            }
+
+            // 打印
+            // printf("实时下发: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
+            //     target_output.x, target_output.y, target_output.z, target_output.Rx, target_output.Ry, target_output.Rz);
+            // printf("%.2f", ChargeFinished);
+            auto now = std::chrono::system_clock::now();
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()) % 1000;
+            std::time_t t = std::chrono::system_clock::to_time_t(now);
+            // printf("[%02d:%02d:%02d.%03lld]\n",
+            //        (int)localtime(&t)->tm_hour,
+            //        (int)localtime(&t)->tm_min,
+            //        (int)localtime(&t)->tm_sec,
+            //        (long long int)ms.count());
+        }
+        if(ChargeFinished == 16 || ChargeFinished == 17) //开盖完成/失败
+        {
+            gStopping = true;
+        }
+
+    }
+    if(ChargeFinished == 16)
+    {
+        printf("开盖完成\n");
+    }
+    if(ChargeFinished == 17)
+    {
+        printf("开盖失败\n");
+    }
+
+    for(int j=0;j<15;j++)
+    {
+        g_CFuncflagtest = 0;
+        double pose_input_res[6] = {0};
+        double force_input_res[6] = {0};
+        ForceControlFunZYX2(force_input_res, pose_input_res, g_CFuncflagtest);
+    }
+
+    g_motion->finalize(Crp::EMotionType::Path); //结束发送点位
+    while (g_motion->getAvailPathBufferSize() < 2047)
+    {
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    g_motion->finalize(Crp::EMotionType::Path); //结束发送点位
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+    g_robot->stopProgram();//暂停程序
+    g_robot->setWorkMode(Crp::RM_Manual); //切换teach模式
+    g_robot->stopProgram();
+    g_robot->setWorkMode(Crp::RM_Playing); //切换play模式
+    index = 0;
+
+    int restore_status = 0;
+    if (!g_file->upload("data/guidanceInst.pro", "guidanceInst.pro"))
+    {
+        printf("Fail to upload guidanceInst.pro\n");
+        restore_status = -1;
+    }
+    else if (!ensure_servo_ready_for_program_start("ForceControl_OpenCover->guidanceInst"))
+    {
+        restore_status = -1;
+    }
+    else if (!g_robot->startProgram("guidanceInst.pro", 0))
+    {
+        printf("Fail to start program PP mode\n");
+        restore_status = -1;
+    }
+    cleanup_force_control_runtime(read_thread, joint_thread, force_therad, filename, true);
+    printf("已退出\n");
+    return restore_status;
+}
+
+int ForceControl_CloseCover()
+{
+    // 确保 data 目录存在
+    const char *data_dir = "data";
+    struct stat st;
+    if (::stat(data_dir, &st) != 0)
+    {                            // 使用 ::stat 调用全局函数
+        ::mkdir(data_dir, 0777); // 使用 ::mkdir 创建目录
+    }
+
+    const char *ip ="192.168.1.12";
+    const char *eth = "eth2";
+
+    // 2. 注册退出信号
+    signal(SIGINT, signal_handler);
+    signal(SIGTERM, signal_handler);
+    signal(SIGABRT, signal_handler);
+
+    if (!ensure_robot_session(ip, true))
+    {
+        return -1;
+    }
+
+    // 3. 初始化SDK
+    // if (!gLoader.initialize())
+    // {
+    //     printf("SDK初始化失败\n");
+    //     return -1;
+    // }
+
+    // 4. 获取服务
+    // g_robot = gLoader.getService<Crp::IRobotService>(ID_ROBOT_SERVICE);
+    // g_motion = gLoader.getService<Crp::IMotionService>(ID_MOTION_SERVICE);
+    // g_file = gLoader.getService<Crp::IFileService>(ID_FILE_SERVICE);
+    // g_model = gLoader.getService<Crp::IModelService>(ID_MODEL_SERVICE);
+
+    // if (!g_robot || !g_motion || !g_file)
+    // {
+    //     printf("获取服务失败\n");
+    //     return -1;
+    // }
+
+    // // 5. 连接机器人
+    // if (!g_robot->connect(ip))
+    // {
+    //     printf("连接机器人失败: %s\n", ip);
+    //     return -1;
+    // }
+    // printf("已连接机器人: %s\n", ip);
+
+    // 获取当前时间
+    auto now = std::chrono::system_clock::now();
+    std::time_t now_c = std::chrono::system_clock::to_time_t(now);
+    std::tm *tm_info = std::localtime(&now_c);
+    char filename[256];
+    std::strftime(filename, sizeof(filename), "data/robot_poses_%Y%m%d_%H%M%S.csv", tm_info);
+
+    // 打开位姿日志文件（文件名带时间戳）
+    g_pose_log.open(filename, std::ios::out | std::ios::trunc);
+    if (!g_pose_log.is_open())
+    {
+        printf("警告：无法创建位姿日志文件 filename\n");
+    }
+    else
+    {
+        // g_pose_log << "timestamp_ms,x_mm,y_mm,z_mm,Rx_deg,Ry_deg,Rz_deg" << std::endl;   //原代码，只读取并记录位姿
+        //
+        g_pose_log << "timestamp_ms,x_mm,y_mm,z_mm,Rx_deg,Ry_deg,Rz_deg,"
+                   << "fx_N,fy_N,fz_N,mx_Nm,my_Nm,mz_Nm,"
+                   << "CFuncflag,ChargeFinished,MoveDistance_m" << std::endl;
+        printf("位姿日志将保存至 %s\n", filename);
+    }
+
+    //  if (g_robot->isServoOn())
+    //  {
+    //  }
+
+    // // //6. 清错误 + 伺服上电
+    // g_robot->clearError();
+    // if (!g_robot->isServoOn())
+    // {
+    //     if (!g_robot->servoPowerOn())
+    //     {
+    //         printf("伺服上电失败\n");
+    //         return -1;
+    //     }
+    //     // 等待伺服真正就绪
+    //     for (int i = 0; i < 50; ++i)
+    //     {
+    //         if (g_robot->isServoOn())
+    //             break;
+    //         std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    //     }
+    // }
+    // printf("伺服已上电\n");
+
+    // ===================== 核心顺滑参数 =====================
+    const auto CONTROL_PERIOD = std::chrono::milliseconds(10); // 10ms 官方最优
+    const double SMOOTH_KP = 0.2;                              // 柔顺系数（0.1~0.3 越大响应越快）
+    const double MAX_STEP = 0.5;                               // 每10ms最大走 0.5mm（防止跳变）
+
+    // 全局保存上一帧发送点（保证轨迹连续）
+    Crp::SRobotPosition g_last_send_point;
+
+    // 7. 设置速度与模式
+    g_robot->setSpeedRatio(5);
+
+    //**************在线模式切换部分*******************/
+    //g_motion->finalize(Crp::EMotionType::Instruction);
+    g_robot->stopProgram();//暂停程序
+    g_robot->setWorkMode(Crp::RM_Manual); //切换teach模式
+    g_robot->stopProgram();
+    g_robot->setWorkMode(Crp::RM_Playing); //切换play模式
+
+    const char* program_now = g_robot->getProgramPath();
+    if (program_now != nullptr) {
+        printf("当前程序路径: %s\n", program_now);
+    } else {
+        printf("未获取到程序路径\n");
+    }
+
+    //启动CSP模式
+    // if (!g_file->upload("data/guidancePos.pro", "guidancePos.pro"))
+    // {
+    //     printf("Fail to upload guidancePos.pro\n");
+    //     return -1;
+    // }
+    if (!g_file->upload("data/guidancePos.pro", "guidancePos.pro"))
+    {
+        printf("Fail to upload guidancePos.pro\n");
+        return -1;
+    }
+    if (!ensure_servo_ready_for_program_start("ForceControl_CloseCover->guidancePos"))
+    {
+        return -1;
+    }
+    prepare_path_mode_from_instruction("ForceControl_CloseCover->guidancePos");
+    if (!g_robot->startProgram("guidancePos.pro", 0))
+    {
+        printf("Fail to start program\n");
+        return -1;
+    }
+
+
+    const char* program_now2 = g_robot->getProgramPath();
+    if (program_now2 != nullptr) {
+        printf("当前程序路径: %s\n", program_now2);
+    } else {
+        printf("未获取到程序路径\n");
+    }
+
+    // int p_status = g_robot->getProgramStatus();
+    // printf("current program status: %d\n",p_status);
+    // if(p_status == Crp::EProgramStatus::PS_Stop){
+    //     if (!g_robot->startProgram("guidancePos.pro", 0))
+    //     {
+    //         printf("Fail to start program\n");
+    //         return -1;
+    //     }
+    // }else if(p_status == Crp::EProgramStatus::PS_Pause){
+    //     if (!g_robot->resumeProgram("guidancePos.pro"))
+    //     {
+    //         printf("Fail to resume program\n");
+    //         return -1;
+    //     }
+    // }else{
+    //     printf("program has running\n");
+    //     // if (!g_robot->stopProgram())
+    //     // {
+    //     //     printf("Fail to stop program\n");
+    //     //     return -1;
+    //     // }
+    //     return 0;
+    // }
+
+    /****************已切换CSP模式***************** */
+    while (!g_motion->isReady(Crp::EMotionType::Path))
+    {
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+
+    printf("开始 10ms 实时位姿控制，按 Ctrl+C 退出\n");
+    // ===================== 启动异步读取线程 =====================
+    std::thread read_thread(pose_read_thread);
+    std::thread force_therad(force_read_thread, eth);
+    std::thread joint_thread(joint_read_thread); // 新增：关节角线程
+    // ===================== 核心下发循环：严格10ms周期 =====================
+
+    Crp::SRobotPosition target;
+    Crp::SRobotPosition target_output;
+    Crp::SInstMoveL movepoint;
+    const int TOOL_NO = 10;
+    const int USER_NO = 0;
+    Crp::SRobotPosition sendpoint_last;
+
+    double world_pos[6] = {0};
+    // 基准时间（保证绝对周期，而非相对睡眠）
+    auto base_time = std::chrono::steady_clock::now();
+    int index = 0;
+    constexpr int kJointBufSize = 12;
+    double cur_pos_joint[kJointBufSize] = {0};
+
+    g_CFuncflagtest = 6;
+    gStopping = false;
+
+    while (!gStopping)
+    {
+
+        // 1) 严格对齐10ms周期（绝对时间基准）
+        base_time += std::chrono::milliseconds(10);
+        std::this_thread::sleep_until(base_time);
+
+        // 2) 从缓冲区读取最新位姿（非阻塞）
+        bool has_data = g_pose_buffer.read(world_pos);
+        if (!has_data)
+        {
+            printf("警告：未读取到新位姿，使用上一帧数据\n");
+            // 无新数据时可复用上次的world_pos，避免断流
+        }
+        if (g_CFuncflagtest == 1 || g_CFuncflagtest == 3)
+        {
+            //printf("插枪/拔枪行程：%.4f\n", g_MoveDistance);
+        }
+        g_joint_buffer.read(cur_pos_joint); // 直接读，不判断返回值
+        // 3) 构造目标位姿
+        target.x = world_pos[0];
+        target.y = world_pos[1];
+        target.z = world_pos[2];
+        target.Rx = world_pos[3];
+        target.Ry = world_pos[4];
+        target.Rz = world_pos[5];
+
+        std::vector<double> jnt_pos_input(6); // 初始化vector大小为6
+        for (int i = 0; i < 6; i++)
+        {
+            jnt_pos_input[i] = cur_pos_joint[i];
+        }
+        // 读取力
+        double Forcesensor_input[6];
+        {
+            //std::lock_guard<std::mutex> l(g_force_mtx);
+            std::copy(g_force, g_force + 6, Forcesensor_input);
+        }
+        Vector6 target_pose;
+        target_pose[0] = target.x;
+        target_pose[1] = target.y;
+        target_pose[2] = target.z;
+        target_pose[3] = target.Rx;
+        target_pose[4] = target.Ry;
+        target_pose[5] = target.Rz;
+
+        Vector6 init_joint;
+        init_joint[0] = jnt_pos_input[0];
+        init_joint[1] = jnt_pos_input[1];
+        init_joint[2] = jnt_pos_input[2];
+        init_joint[3] = jnt_pos_input[3];
+        init_joint[4] = jnt_pos_input[4];
+        init_joint[5] = jnt_pos_input[5];
+
+        if (index > 2)
+        {
+            target = sendpoint_last;
+        }
+
+        if (index < 1)
+        {
             //  //按vector进行输出
             Vector6 ik_result = inverse_kinematics(target_pose, &init_joint, "euler");
             jnt_vector_t joint_path_test;
-            for (int i = 0; i < 5; i++)
+            for (int i = 0; i < 2; i++)
             {
                 Crp::SJointPosition point;
                 point.body[0] = ik_result[0];
@@ -3388,12 +4656,12 @@ int Forcecontrol_ChargeOut()
             MAX_ORI_DELTA = 0.005;
         }
 
-        // printf("六维力传感器: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
-        //     Forcesensor_input[0], Forcesensor_input[1], Forcesensor_input[2], Forcesensor_input[3], Forcesensor_input[4], Forcesensor_input[5]);
+         printf("六维力传感器: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
+              Forcesensor_input[0], Forcesensor_input[1], Forcesensor_input[2], Forcesensor_input[3], Forcesensor_input[4], Forcesensor_input[5]);
         // ==============================================================
 
-        // printf("位姿反馈: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
-        //        target.x, target.y, target.z, target.Rx, target.Ry, target.Rz);
+        //printf("位姿反馈: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
+                //target.x, target.y, target.z, target.Rx, target.Ry, target.Rz);
         // 确保已经读取到了真实位姿
         if ((abs(target.x - 0.f) > 0.001))
         {
@@ -3510,13 +4778,15 @@ int Forcecontrol_ChargeOut()
                 jnt.body[4] = ik_result[4];
                 jnt.body[5] = ik_result[5];
                 jnt_path.emplace_back(jnt);
+
                 sendpoint_last = point;
-                printf("实时下发: J1=%.3f J2=%.3f J3=%.3f J4=%.3f J5=%.3f J6=%.3f\n",
-                    ik_result[0], ik_result[1], ik_result[2], ik_result[3], ik_result[4], ik_result[5]);
+                // printf("实时下发: J1=%.3f J2=%.3f J3=%.3f J4=%.3f J5=%.3f J6=%.3f\n",
+                //     ik_result[0], ik_result[1], ik_result[2], ik_result[3], ik_result[4], ik_result[5]);
             }
 
             auto AvailPathBufferSize = g_motion->getAvailPathBufferSize();
-            printf("可用空间:=%.2f \n", (float)AvailPathBufferSize);
+            //printf("可用空间:=%.2f \n", (float)AvailPathBufferSize);
+
             // 4) 单帧位姿下发
             //g_motion->sendPath(joint_path.data(), joint_path.size(), TOOL_NO, USER_NO);  //按位姿控制
             g_motion->sendPath(jnt_path.data(), jnt_path.size()); // 按关节角控制
@@ -3540,22 +4810,18 @@ int Forcecontrol_ChargeOut()
             //        (int)localtime(&t)->tm_sec,
             //        (long long int)ms.count());
         }
-        if(ChargeFinished == 4) //插枪完成
+        if(ChargeFinished == 19 || ChargeFinished == 20) //插枪完成
         {
             gStopping = true;
         }
     }
-    if(ChargeFinished == 4)
+    if(ChargeFinished == 19)
     {
-        printf("拔枪完成\n");
+        printf("关盖完成\n");
     }
-    //状态刷新
-    for(int j=0;j<15;j++)
+    if(ChargeFinished == 20)
     {
-        g_CFuncflagtest = 0;
-        double pose_input_res[6] = {0}; // 创建力控输入位姿数组
-        double force_input_res[6] = {0};
-        EulerAngles2 ForceControl_pos = ForceControlFunZYX2(force_input_res, pose_input_res, g_CFuncflagtest); // 力控函数 EulerAngles2为笛卡尔位姿结构体
+        printf("关盖失败\n");
     }
 
     //**************在线模式切换部分****************** */
@@ -3570,7 +4836,7 @@ int Forcecontrol_ChargeOut()
     g_robot->setWorkMode(Crp::RM_Manual); //切换teach模式
     g_robot->stopProgram();
     g_robot->setWorkMode(Crp::RM_Playing); //切换play模式
-    
+
     //启动PP模式
     // int p_status = g_robot->getProgramStatus();
     // const char* program_now = g_robot->getProgramPath();
@@ -3580,16 +4846,20 @@ int Forcecontrol_ChargeOut()
     //     printf("未获取到程序路径\n");
     // }
 
-     if (!g_file->upload("data/guidanceInst.pro", "guidanceInst.pro"))
+    //  if (!g_file->upload("data/guidanceInst.pro", "guidanceInst.pro"))
+    // {
+    //     printf("Fail to upload guidanceInst.pro\n");
+    //     return -1;
+    // }
+    if (!g_file->upload("data/guidanceInst.pro", "guidanceInst.pro"))
     {
         printf("Fail to upload guidanceInst.pro\n");
         return -1;
     }
-    if (!ensure_servo_ready_for_program_start("Forcecontrol_ChargeOut->guidanceInst"))
+    if (!ensure_servo_ready_for_program_start("ForceControl_CloseCover->guidanceInst"))
     {
         return -1;
     }
-
     if (!g_robot->startProgram("guidanceInst.pro", 0))
     {
          printf("Fail to start program  PP mode\n");
@@ -3602,7 +4872,7 @@ int Forcecontrol_ChargeOut()
     // } else {
     //     printf("未获取到程序路径\n");
     // }
-    
+
      /****************已切换PP模式***************** */
     // ===================== 退出清理 =======主循环中计算得到了力控插补路径 ==============
     printf("正在退出...\n");
@@ -3662,417 +4932,9 @@ int Forcecontrol_ChargeOut()
         printf("位姿日志已保存至 %s\n", filename);
     }
 
-    printf("已退出\n");
-
-    return 0;
-}
-
-
-int ForceControl_OpenCover()
-{
-    // 确保 data 目录存在
-    const char *data_dir = "data";
-    struct stat st;
-    if (::stat(data_dir, &st) != 0)
-    {                            // 使用 ::stat 调用全局函数
-        ::mkdir(data_dir, 0777); // 使用 ::mkdir 创建目录
-    }
-    
-    const char *ip ="192.168.1.133";
-    const char *eth = "eth1";
-
-    // 2. 注册退出信号
-    signal(SIGINT, signal_handler);
-    signal(SIGTERM, signal_handler);
-    signal(SIGABRT, signal_handler);
-
-    if (!ensure_robot_session(ip, true))
-    {
-        return -1;
-    }
-
-    // 获取当前时间
-    auto now = std::chrono::system_clock::now();
-    std::time_t now_c = std::chrono::system_clock::to_time_t(now);
-    std::tm *tm_info = std::localtime(&now_c);
-    char filename[256];
-    std::strftime(filename, sizeof(filename), "data/robot_poses_%Y%m%d_%H%M%S.csv", tm_info);
-
-    // 打开位姿日志文件（文件名带时间戳）
-    g_pose_log.open(filename, std::ios::out | std::ios::trunc);
-    if (!g_pose_log.is_open())
-    {
-        printf("警告：无法创建位姿日志文件 filename\n");
-    }
-    else
-    {
-        // g_pose_log << "timestamp_ms,x_mm,y_mm,z_mm,Rx_deg,Ry_deg,Rz_deg" << std::endl;   //原代码，只读取并记录位姿
-        //
-        g_pose_log << "timestamp_ms,x_mm,y_mm,z_mm,Rx_deg,Ry_deg,Rz_deg,"
-                   << "fx_N,fy_N,fz_N,mx_Nm,my_Nm,mz_Nm,"
-                   << "CFuncflag,ChargeFinished,MoveDistance_m" << std::endl;
-        printf("位姿日志将保存至 %s\n", filename);
-    }
-
-    printf("跳过重复上下电，复用主流程机器人会话\n");
-
-    // ===================== 核心顺滑参数 =====================
-    const auto CONTROL_PERIOD = std::chrono::milliseconds(10); // 10ms 官方最优
-    const double SMOOTH_KP = 0.2;                              // 柔顺系数（0.1~0.3 越大响应越快）
-    const double MAX_STEP = 0.5;                               // 每10ms最大走 0.5mm（防止跳变）
-
-    // 全局保存上一帧发送点（保证轨迹连续）
-    Crp::SRobotPosition g_last_send_point;
-
-    // 7. 设置速度与模式
-    g_robot->setSpeedRatio(5);
-    g_robot->setWorkMode(Crp::RM_Playing);
-   
-    if (!g_file->upload("data/guidancePos.pro", "guidancePos.pro"))
-    {
-        printf("Fail to upload guidancePos.pro\n");
-        return -1;
-    }
-
-    if (!ensure_servo_ready_for_program_start("ForceControl_OpenCover->guidancePos"))
-    {
-        return -1;
-    }
-
-    if (!g_robot->startProgram("guidancePos.pro", 0))
-    {
-        printf("Fail to start program\n");
-        return -1;
-    }
-
-    while (!g_motion->isReady(Crp::EMotionType::Path))
-    {
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
-    }
-
-    printf("开始 10ms 实时位姿控制，按 Ctrl+C 退出\n");
-
-    // ===================== 启动异步读取线程 =====================
-    std::thread read_thread(pose_read_thread);
-    std::thread force_therad(force_read_thread, eth);
-    std::thread joint_thread(joint_read_thread); // 新增：关节角线程
-
-    // ===================== 核心下发循环：严格10ms周期 =====================
-
-    Crp::SRobotPosition target;
-    Crp::SRobotPosition target_output;
-    Crp::SInstMoveL movepoint;
-    const int TOOL_NO = 10;
-    const int USER_NO = 0;
-    Crp::SRobotPosition sendpoint_last;
-
-    double world_pos[6] = {0};
-    // 基准时间（保证绝对周期，而非相对睡眠）
-    auto base_time = std::chrono::steady_clock::now();
-    int index = 0;
-    constexpr int kJointBufSize = 12;
-    double cur_pos_joint[kJointBufSize] = {0};
-
-    g_CFuncflagtest = 5;
-    gStopping = false;
-
-    while (!gStopping)
-    {
-
-        // 1) 严格对齐10ms周期（绝对时间基准）
-        base_time += std::chrono::milliseconds(10);
-        std::this_thread::sleep_until(base_time);
-
-        // 2) 从缓冲区读取最新位姿（非阻塞）
-        bool has_data = g_pose_buffer.read(world_pos);
-        if (!has_data)
-        {
-            printf("警告：未读取到新位姿，使用上一帧数据\n");
-            // 无新数据时可复用上次的world_pos，避免断流
-        }
-        if (g_CFuncflagtest == 1 || g_CFuncflagtest == 3)
-        {
-            // printf("插枪/拔枪行程：%.4f\n", g_MoveDistance);
-        }
-        g_joint_buffer.read(cur_pos_joint); // 直接读，不判断返回值
-        // 3) 构造目标位姿
-        target.x = world_pos[0];
-        target.y = world_pos[1];
-        target.z = world_pos[2];
-        target.Rx = world_pos[3];
-        target.Ry = world_pos[4];
-        target.Rz = world_pos[5];
-
-        std::vector<double> jnt_pos_input(6); // 初始化vector大小为6
-        for (int i = 0; i < 6; i++)
-        {
-            jnt_pos_input[i] = cur_pos_joint[i];
-        }
-        // 读取力
-        double Forcesensor_input[6];
-        {
-            std::lock_guard<std::mutex> l(g_force_mtx);
-            std::copy(g_force, g_force + 6, Forcesensor_input);
-        }
-        Vector6 target_pose;
-        target_pose[0] = target.x;
-        target_pose[1] = target.y;
-        target_pose[2] = target.z;
-        target_pose[3] = target.Rx;
-        target_pose[4] = target.Ry;
-        target_pose[5] = target.Rz;
-
-        Vector6 init_joint;
-        init_joint[0] = jnt_pos_input[0];
-        init_joint[1] = jnt_pos_input[1];
-        init_joint[2] = jnt_pos_input[2];
-        init_joint[3] = jnt_pos_input[3];
-        init_joint[4] = jnt_pos_input[4];
-        init_joint[5] = jnt_pos_input[5];
-
-        if (index > 2)
-        {
-            target = sendpoint_last;
-        }
-
-        if (index < 1)
-        {
-            //  //按vector进行输出
-            Vector6 ik_result = inverse_kinematics(target_pose, &init_joint, "euler");
-            jnt_vector_t joint_path_test;
-            for (int i = 0; i < 2; i++)
-            {
-                Crp::SJointPosition point;
-                point.body[0] = ik_result[0];
-                point.body[1] = ik_result[1];
-                point.body[2] = ik_result[2];
-                point.body[3] = ik_result[3];
-                point.body[4] = ik_result[4];
-                point.body[5] = ik_result[5];
-                joint_path_test.emplace_back(point);
-                //  sendpoint_last = point;
-            }
-            g_motion->sendPath(joint_path_test.data(), joint_path_test.size()); // 按vector
-            Crp::EMovePathResult result = g_motion->movePath(5);
-        }
-
-        // 动态步长调整
-        if (g_CFuncflagtest == 3 && g_MoveDistance > 0.04) // 拔枪后半段
-        {
-            // MAX_POS_DELTA = 0.2;
-            // 基于行程线性增加步长
-            MAX_POS_DELTA = 0.05f + 3.6364f * (g_MoveDistance - 0.04f);
-            if (MAX_POS_DELTA > 0.25f)
-            {
-                MAX_POS_DELTA = 0.25f;
-            }
-            if (MAX_POS_DELTA < 0.05f)
-            {
-                MAX_POS_DELTA = 0.05f;
-            }
-            MAX_ORI_DELTA = 0.005;
-        }
-        else if (g_CFuncflagtest == 4) // 零力模式
-        {
-            MAX_POS_DELTA = 0.15;
-            MAX_ORI_DELTA = 0.02;
-        }
-        else
-        {
-            MAX_POS_DELTA = 0.1;
-            MAX_ORI_DELTA = 0.005;
-        }
-
-        // printf("六维力传感器: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
-        //     Forcesensor_input[0], Forcesensor_input[1], Forcesensor_input[2], Forcesensor_input[3], Forcesensor_input[4], Forcesensor_input[5]);
-        // ==============================================================
-
-        // printf("位姿反馈: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
-        //        target.x, target.y, target.z, target.Rx, target.Ry, target.Rz);
-        // 确保已经读取到了真实位姿
-        if ((abs(target.x - 0.f) > 0.001))
-        {
-            // //力控输入
-            double Force_input[6] = {0}; // 测试虚拟力数组
-            Force_input[2] = 50.0;
-            double pose_input[6] = {0}; // 创建力控输入位姿数组
-
-            pose_input[0] = target.x / 1000.f;
-            pose_input[1] = target.y / 1000.f;
-            pose_input[2] = target.z / 1000.f;
-            pose_input[3] = target.Rx;
-            pose_input[4] = target.Ry;
-            pose_input[5] = target.Rz;
-            EulerAngles2 ForceControl_pos = ForceControlFunZYX2(Force_input, pose_input, g_CFuncflagtest); // 力控函数 EulerAngles2为笛卡尔位姿结构体
-            // 打印
-            // printf("力控计算: X=%.2f Y=%.2f Z=%.2f roll=%.2f pitch=%.2f yaw=%.2f 状态=%.2f \n ",
-            //        ForceControl_pos.X * 1000.f, ForceControl_pos.Y * 1000.f, ForceControl_pos.Z * 1000.f, ForceControl_pos.roll, ForceControl_pos.pitch, ForceControl_pos.yaw, ChargeFinished);
-            // printf("力控计算状态=%.2f \n ",ChargeFinished);
-
-            // //复制力控运行结果  单位m转换为mm
-            target_output.x = ForceControl_pos.X * 1000.f;
-            target_output.y = ForceControl_pos.Y * 1000.f;
-            target_output.z = ForceControl_pos.Z * 1000.f;
-            target_output.Rx = ForceControl_pos.roll;
-            target_output.Ry = ForceControl_pos.pitch;
-            target_output.Rz = ForceControl_pos.yaw;
-
-            // 起点：当前机器人实际位姿
-            double start_x = target.x;
-            double start_y = target.y;
-            double start_z = target.z;
-            double start_Rx = target.Rx;
-            double start_Ry = target.Ry;
-            double start_Rz = target.Rz;
-            // 终点：力控计算得到的目标位姿（单位转换：米转毫米）
-            double raw_end_x = target_output.x;
-            double raw_end_y = target_output.y;
-            double raw_end_z = target_output.z;
-            double raw_end_Rx = target_output.Rx;
-            double raw_end_Ry = target_output.Ry;
-            double raw_end_Rz = target_output.Rz;
-
-            // 计算原始变化量
-            double dx = raw_end_x - start_x;
-            double dy = raw_end_y - start_y;
-            double dz = raw_end_z - start_z;
-            double drx = raw_end_Rx - start_Rx;
-            double dry = raw_end_Ry - start_Ry;
-            double drz = raw_end_Rz - start_Rz;
-
-            bool is_limited = false;
-            // 位置变化量：按比例限幅（保持方向）
-            double pos_distance = sqrt(dx * dx + dy * dy + dz * dz);
-            if (pos_distance > MAX_POS_DELTA && pos_distance > 1e-6) // 避免除零
-            {
-                double scale = MAX_POS_DELTA / pos_distance;
-                dx = dx * scale;
-                dy = dy * scale;
-                dz = dz * scale;
-                is_limited = true;
-            }
-
-            // 姿态变化量：按比例限幅（保持方向）
-            double ori_distance = sqrt(drx * drx + dry * dry + drz * drz);
-            if (ori_distance > MAX_ORI_DELTA && ori_distance > 1e-6)
-            {
-                double scale = MAX_ORI_DELTA / ori_distance;
-                drx = drx * scale;
-                dry = dry * scale;
-                drz = drz * scale;
-                is_limited = true;
-            }
-
-            // 得到限幅后的最终终点
-            double end_x = start_x + dx;
-            double end_y = start_y + dy;
-            double end_z = start_z + dz;
-            double end_Rx = start_Rx + drx;
-            double end_Ry = start_Ry + dry;
-            double end_Rz = start_Rz + drz;
-
-            // 生成5个均匀间隔的插补点，机器人将每10ms执行一个点，50ms完成过渡
-            pos_vector_t joint_path;
-            jnt_vector_t jnt_path;
-            for (int i = 0; i < 1; i++)
-            {
-                // 插值系数：5个点分4步，t从0到1，保证均匀间隔
-                // double t = i / 9.0;
-                double t = i / 1.0;
-                Crp::SRobotPosition point;
-                // 对6个位姿维度分别做线性插补
-                point.x = start_x + (end_x - start_x);
-                point.y = start_y + (end_y - start_y); // 此时指令执行在 GuidancePosInit，机器人完成初始化，等待外部命令的数据和启动。
-                point.z = start_z + (end_z - start_z);
-                point.Rx = start_Rx + (end_Rx - start_Rx);
-                point.Ry = start_Ry + (end_Ry - start_Ry);
-                point.Rz = start_Rz + (end_Rz - start_Rz);
-                joint_path.emplace_back(point);
-
-                Vector6 target_pose;
-                target_pose[0] = point.x;
-                target_pose[1] = point.y;
-                target_pose[2] = point.z;
-                target_pose[3] = point.Rx;
-                target_pose[4] = point.Ry;
-                target_pose[5] = point.Rz;
-                Vector6 ik_result = inverse_kinematics(target_pose, &init_joint, "euler");
-                Crp::SJointPosition jnt;
-                jnt.body[0] = ik_result[0];
-                jnt.body[1] = ik_result[1];
-                jnt.body[2] = ik_result[2];
-                jnt.body[3] = ik_result[3];
-                jnt.body[4] = ik_result[4];
-                jnt.body[5] = ik_result[5];
-                jnt_path.emplace_back(jnt);
-
-                sendpoint_last = point;
-                // printf("实时下发: J1=%.3f J2=%.3f J3=%.3f J4=%.3f J5=%.3f J6=%.3f\n",
-                //     ik_result[0], ik_result[1], ik_result[2], ik_result[3], ik_result[4], ik_result[5]);
-            }
-
-            auto AvailPathBufferSize = g_motion->getAvailPathBufferSize();
-            // printf("可用空间:=%.2f \n", (float)AvailPathBufferSize);
-
-            // 4) 单帧位姿下发
-            // g_motion->sendPath(joint_path.data(), joint_path.size(), TOOL_NO, USER_NO);  //按位姿控制
-            g_motion->sendPath(jnt_path.data(), jnt_path.size()); // 按关节角控制
-            // g_motion->sendPath(&target, 1 , TOOL_NO, USER_NO);  //按vector发送
-            Crp::EMovePathResult result = g_motion->movePath(5);
-            index++;
-            if (result == Crp::EMovePathResult::Success)
-            {
-                printf("start moving success...\n");
-            }
-
-            // 打印
-            // printf("实时下发: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
-            //     target_output.x, target_output.y, target_output.z, target_output.Rx, target_output.Ry, target_output.Rz);
-            // printf("%.2f", ChargeFinished);
-            auto now = std::chrono::system_clock::now();
-            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()) % 1000;
-            std::time_t t = std::chrono::system_clock::to_time_t(now);
-            // printf("[%02d:%02d:%02d.%03lld]\n",
-            //        (int)localtime(&t)->tm_hour,
-            //        (int)localtime(&t)->tm_min,
-            //        (int)localtime(&t)->tm_sec,
-            //        (long long int)ms.count());
-        }
-        if(ChargeFinished == 17) //插枪完成
-        {
-            gStopping = true;
-        }
-
-    }
-    if(ChargeFinished == 17)
-    {
-        printf("开盖完成\n");
-    }
-    
-    
-    g_motion->finalize(Crp::EMotionType::Instruction);
-    // ===================== 退出清理 =======主循环中计算得到了力控插补路径 ==============
-    printf("正在退出...\n");
-    // 等待读取线程退出
-    if (read_thread.joinable())
-    {
-        read_thread.join();
-    }
-    if(joint_thread.joinable())
-    {
-        joint_thread.join();
-    }
-    if(force_therad.joinable())
-    {
-        force_therad.join();
-    }
-    // 在等待 read_thread 之后
-    if (g_pose_log.is_open())
-    {
-        g_pose_log.close();
-        printf("位姿日志已保存至 %s\n", filename);
-    }
-    printf("保留机器人会话，不执行伺服下电或断连\n");
+    // if (g_robot->isServoOn())
+    // {
+    // }
     printf("已退出\n");
 
     return 0;
@@ -4087,7 +4949,7 @@ int return_the_gun()
     {                            // 使用 ::stat 调用全局函数
         ::mkdir(data_dir, 0777); // 使用 ::mkdir 创建目录
     }
-    
+
     const char *ip ="192.168.1.133";
     const char *eth = "eth1";
 
@@ -4148,6 +5010,7 @@ int return_the_gun()
     {
         return -1;
     }
+    prepare_path_mode_from_instruction("return_the_gun->guidancePos");
 
     if (!g_robot->startProgram("guidancePos.pro", 0))
     {
@@ -4462,7 +5325,7 @@ int return_the_gun()
     {
         printf("归枪失败\n");
     }
-    
+
     g_motion->finalize(Crp::EMotionType::Instruction);
     // ===================== 退出清理 =======主循环中计算得到了力控插补路径 ==============
     printf("正在退出...\n");
@@ -4486,6 +5349,624 @@ int return_the_gun()
         printf("位姿日志已保存至 %s\n", filename);
     }
     printf("保留机器人会话，不执行伺服下电或断连\n");
+    printf("已退出\n");
+
+    return 0;
+}
+
+int get_the_gun()
+{
+      // 确保 data 目录存在
+    const char *data_dir = "data";
+    struct stat st;
+    if (::stat(data_dir, &st) != 0)
+    {                            // 使用 ::stat 调用全局函数
+        ::mkdir(data_dir, 0777); // 使用 ::mkdir 创建目录
+    }
+
+    const char *ip ="192.168.1.12";
+    const char *eth = "eth2";
+
+    // 2. 注册退出信号
+    signal(SIGINT, signal_handler);
+    signal(SIGTERM, signal_handler);
+    signal(SIGABRT, signal_handler);
+
+    if (!ensure_robot_session(ip, true))
+    {
+        return -1;
+    }
+
+    // 3. 初始化SDK
+    // if (!gLoader.initialize())
+    // {
+    //     printf("SDK初始化失败\n");
+    //     return -1;
+    // }
+
+    // 4. 获取服务
+    // g_robot = gLoader.getService<Crp::IRobotService>(ID_ROBOT_SERVICE);
+    // g_motion = gLoader.getService<Crp::IMotionService>(ID_MOTION_SERVICE);
+    // g_file = gLoader.getService<Crp::IFileService>(ID_FILE_SERVICE);
+    // g_model = gLoader.getService<Crp::IModelService>(ID_MODEL_SERVICE);
+
+    // if (!g_robot || !g_motion || !g_file)
+    // {
+    //     printf("获取服务失败\n");
+    //     return -1;
+    // }
+
+    // // 5. 连接机器人
+    // if (!g_robot->connect(ip))
+    // {
+    //     printf("连接机器人失败: %s\n", ip);
+    //     return -1;
+    // }
+    // printf("已连接机器人: %s\n", ip);
+
+    // 获取当前时间
+    auto now = std::chrono::system_clock::now();
+    std::time_t now_c = std::chrono::system_clock::to_time_t(now);
+    std::tm *tm_info = std::localtime(&now_c);
+    char filename[256];
+    std::strftime(filename, sizeof(filename), "data/robot_poses_%Y%m%d_%H%M%S.csv", tm_info);
+
+    // 打开位姿日志文件（文件名带时间戳）
+    g_pose_log.open(filename, std::ios::out | std::ios::trunc);
+    if (!g_pose_log.is_open())
+    {
+        printf("警告：无法创建位姿日志文件 filename\n");
+    }
+    else
+    {
+        // g_pose_log << "timestamp_ms,x_mm,y_mm,z_mm,Rx_deg,Ry_deg,Rz_deg" << std::endl;   //原代码，只读取并记录位姿
+        //
+        g_pose_log << "timestamp_ms,x_mm,y_mm,z_mm,Rx_deg,Ry_deg,Rz_deg,"
+                   << "fx_N,fy_N,fz_N,mx_Nm,my_Nm,mz_Nm,"
+                   << "CFuncflag,ChargeFinished,MoveDistance_m" << std::endl;
+        printf("位姿日志将保存至 %s\n", filename);
+    }
+
+    //  if (g_robot->isServoOn())
+    //  {
+    //  }
+
+    // // //6. 清错误 + 伺服上电
+    // g_robot->clearError();
+    // if (!g_robot->isServoOn())
+    // {
+    //     if (!g_robot->servoPowerOn())
+    //     {
+    //         printf("伺服上电失败\n");
+    //         return -1;
+    //     }
+    //     // 等待伺服真正就绪
+    //     for (int i = 0; i < 50; ++i)
+    //     {
+    //         if (g_robot->isServoOn())
+    //             break;
+    //         std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    //     }
+    // }
+    // printf("伺服已上电\n");
+
+    // ===================== 核心顺滑参数 =====================
+    const auto CONTROL_PERIOD = std::chrono::milliseconds(10); // 10ms 官方最优
+    const double SMOOTH_KP = 0.2;                              // 柔顺系数（0.1~0.3 越大响应越快）
+    const double MAX_STEP = 0.5;                               // 每10ms最大走 0.5mm（防止跳变）
+
+
+     // ===================== 启动异步读取线程 =====================
+
+   // std::this_thread::sleep_for(std::chrono::microseconds(200));
+    // ===================== 核心下发循环：严格10ms周期 =====================
+
+    // 全局保存上一帧发送点（保证轨迹连续）
+    Crp::SRobotPosition g_last_send_point;
+
+    // 7. 设置速度与模式
+    g_robot->setSpeedRatio(5);
+
+    //**************在线模式切换部分*******************/
+    //g_motion->finalize(Crp::EMotionType::Instruction);
+    g_robot->stopProgram();//暂停程序
+    g_robot->setWorkMode(Crp::RM_Manual); //切换teach模式
+    g_robot->stopProgram();
+    g_robot->setWorkMode(Crp::RM_Playing); //切换play模式
+
+    const char* program_now = g_robot->getProgramPath();
+    if (program_now != nullptr) {
+        printf("当前程序路径: %s\n", program_now);
+    } else {
+        printf("未获取到程序路径\n");
+    }
+
+    //启动CSP模式
+    // if (!g_file->upload("data/guidancePos.pro", "guidancePos.pro"))
+    // {
+    //     printf("Fail to upload guidancePos.pro\n");
+    //     return -1;
+    // }
+    if (!g_file->upload("data/guidancePos.pro", "guidancePos.pro"))
+    {
+        printf("Fail to upload guidancePos.pro\n");
+        return -1;
+    }
+    if (!ensure_servo_ready_for_program_start("get_the_gun->guidancePos"))
+    {
+        return -1;
+    }
+    prepare_path_mode_from_instruction("get_the_gun->guidancePos");
+    if (!g_robot->startProgram("guidancePos.pro", 0))
+    {
+        printf("Fail to start program\n");
+        return -1;
+    }
+
+
+    const char* program_now2 = g_robot->getProgramPath();
+    if (program_now2 != nullptr) {
+        printf("当前程序路径: %s\n", program_now2);
+    } else {
+        printf("未获取到程序路径\n");
+    }
+
+    // int p_status = g_robot->getProgramStatus();
+    // printf("current program status: %d\n",p_status);
+    // if(p_status == Crp::EProgramStatus::PS_Stop){
+    //     if (!g_robot->startProgram("guidancePos.pro", 0))
+    //     {
+    //         printf("Fail to start program\n");
+    //         return -1;
+    //     }
+    // }else if(p_status == Crp::EProgramStatus::PS_Pause){
+    //     if (!g_robot->resumeProgram("guidancePos.pro"))
+    //     {
+    //         printf("Fail to resume program\n");
+    //         return -1;
+    //     }
+    // }else{
+    //     printf("program has running\n");
+    //     // if (!g_robot->stopProgram())
+    //     // {
+    //     //     printf("Fail to stop program\n");
+    //     //     return -1;
+    //     // }
+    //     return 0;
+    // }
+
+    /****************已切换CSP模式***************** */
+    while (!g_motion->isReady(Crp::EMotionType::Path))
+    {
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+
+    printf("开始 10ms 实时位姿控制，按 Ctrl+C 退出\n");
+    std::thread read_thread(pose_read_thread);
+    std::thread force_therad(force_read_thread, eth);
+    std::thread joint_thread(joint_read_thread); // 新增：关节角线程
+
+
+    Crp::SRobotPosition target;
+    Crp::SRobotPosition target_output;
+    Crp::SInstMoveL movepoint;
+    const int TOOL_NO = 10;
+    const int USER_NO = 0;
+    Crp::SRobotPosition sendpoint_last;
+
+    double world_pos[6] = {0};
+    // 基准时间（保证绝对周期，而非相对睡眠）
+    auto base_time = std::chrono::steady_clock::now();
+    int index = 0;
+    constexpr int kJointBufSize = 12;
+    double cur_pos_joint[kJointBufSize] = {0};
+
+    g_CFuncflagtest = 9;
+    gStopping = false;
+
+    while (!gStopping)
+    {
+
+        // 1) 严格对齐10ms周期（绝对时间基准）
+        base_time += std::chrono::milliseconds(10);
+        std::this_thread::sleep_until(base_time);
+
+        // 2) 从缓冲区读取最新位姿（非阻塞）
+        bool has_data = g_pose_buffer.read(world_pos);
+        if (!has_data)
+        {
+            printf("警告：未读取到新位姿，使用上一帧数据\n");
+            // 无新数据时可复用上次的world_pos，避免断流
+        }
+        if (g_CFuncflagtest == 1 || g_CFuncflagtest == 3)
+        {
+            //printf("插枪/拔枪行程：%.4f\n", g_MoveDistance);
+        }
+        g_joint_buffer.read(cur_pos_joint); // 直接读，不判断返回值
+        // 3) 构造目标位姿
+        target.x = world_pos[0];
+        target.y = world_pos[1];
+        target.z = world_pos[2];
+        target.Rx = world_pos[3];
+        target.Ry = world_pos[4];
+        target.Rz = world_pos[5];
+
+        std::vector<double> jnt_pos_input(6); // 初始化vector大小为6
+        for (int i = 0; i < 6; i++)
+        {
+            jnt_pos_input[i] = cur_pos_joint[i];
+        }
+        // 读取力
+        double Forcesensor_input[6];
+        {
+            //std::lock_guard<std::mutex> l(g_force_mtx);
+            std::copy(g_force, g_force + 6, Forcesensor_input);
+        }
+        Vector6 target_pose;
+        target_pose[0] = target.x;
+        target_pose[1] = target.y;
+        target_pose[2] = target.z;
+        target_pose[3] = target.Rx;
+        target_pose[4] = target.Ry;
+        target_pose[5] = target.Rz;
+
+        Vector6 init_joint;
+        init_joint[0] = jnt_pos_input[0];
+        init_joint[1] = jnt_pos_input[1];
+        init_joint[2] = jnt_pos_input[2];
+        init_joint[3] = jnt_pos_input[3];
+        init_joint[4] = jnt_pos_input[4];
+        init_joint[5] = jnt_pos_input[5];
+
+        if (index > 2)
+        {
+            target = sendpoint_last;
+        }
+
+        if (index < 1)
+        {
+            //  //按vector进行输出
+            Vector6 ik_result = inverse_kinematics(target_pose, &init_joint, "euler");
+            jnt_vector_t joint_path_test;
+            for (int i = 0; i < 2; i++)
+            {
+                Crp::SJointPosition point;
+                point.body[0] = ik_result[0];
+                point.body[1] = ik_result[1];
+                point.body[2] = ik_result[2];
+                point.body[3] = ik_result[3];
+                point.body[4] = ik_result[4];
+                point.body[5] = ik_result[5];
+                joint_path_test.emplace_back(point);
+                //  sendpoint_last = point;
+            }
+            g_motion->sendPath(joint_path_test.data(), joint_path_test.size()); // 按vector
+            Crp::EMovePathResult result = g_motion->movePath(5);
+        }
+
+        // 动态步长调整
+        if (g_CFuncflagtest == 3 && g_MoveDistance > 0.04) // 拔枪后半段
+        {
+            // MAX_POS_DELTA = 0.2;
+            // 基于行程线性增加步长
+            MAX_POS_DELTA = 0.05f + 3.6364f * (g_MoveDistance - 0.04f);
+            if (MAX_POS_DELTA > 0.25f)
+            {
+                MAX_POS_DELTA = 0.25f;
+            }
+            if (MAX_POS_DELTA < 0.05f)
+            {
+                MAX_POS_DELTA = 0.05f;
+            }
+            MAX_ORI_DELTA = 0.005;
+        }
+        else if (g_CFuncflagtest == 4) // 零力模式
+        {
+            MAX_POS_DELTA = 0.15;
+            MAX_ORI_DELTA = 0.02;
+        }
+        else
+        {
+            MAX_POS_DELTA = 0.1;
+            MAX_ORI_DELTA = 0.005;
+        }
+
+         printf("六维力传感器: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
+              Forcesensor_input[0], Forcesensor_input[1], Forcesensor_input[2], Forcesensor_input[3], Forcesensor_input[4], Forcesensor_input[5]);
+        // ==============================================================
+
+        //printf("位姿反馈: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
+                //target.x, target.y, target.z, target.Rx, target.Ry, target.Rz);
+        // 确保已经读取到了真实位姿
+        if ((abs(target.x - 0.f) > 0.001))
+        {
+            // //力控输入
+            double Force_input[6] = {0}; // 测试虚拟力数组
+            Force_input[2] = 50.0;
+            double pose_input[6] = {0}; // 创建力控输入位姿数组
+
+            pose_input[0] = target.x / 1000.f;
+            pose_input[1] = target.y / 1000.f;
+            pose_input[2] = target.z / 1000.f;
+            pose_input[3] = target.Rx;
+            pose_input[4] = target.Ry;
+            pose_input[5] = target.Rz;
+            EulerAngles2 ForceControl_pos = ForceControlFunZYX2(Forcesensor_input, pose_input, g_CFuncflagtest); // 力控函数 EulerAngles2为笛卡尔位姿结构体
+            // 打印
+            // printf("力控计算: X=%.2f Y=%.2f Z=%.2f roll=%.2f pitch=%.2f yaw=%.2f 状态=%.2f \n ",
+            //        ForceControl_pos.X * 1000.f, ForceControl_pos.Y * 1000.f, ForceControl_pos.Z * 1000.f, ForceControl_pos.roll, ForceControl_pos.pitch, ForceControl_pos.yaw, ChargeFinished);
+            //printf("力控计算状态=%.2f \n ",ChargeFinished);
+
+            // //复制力控运行结果  单位m转换为mm
+            target_output.x = ForceControl_pos.X * 1000.f;
+            target_output.y = ForceControl_pos.Y * 1000.f;
+            target_output.z = ForceControl_pos.Z * 1000.f;
+            target_output.Rx = ForceControl_pos.roll;
+            target_output.Ry = ForceControl_pos.pitch;
+            target_output.Rz = ForceControl_pos.yaw;
+
+            // 起点：当前机器人实际位姿
+            double start_x = target.x;
+            double start_y = target.y;
+            double start_z = target.z;
+            double start_Rx = target.Rx;
+            double start_Ry = target.Ry;
+            double start_Rz = target.Rz;
+            // 终点：力控计算得到的目标位姿（单位转换：米转毫米）
+            double raw_end_x = target_output.x;
+            double raw_end_y = target_output.y;
+            double raw_end_z = target_output.z;
+            double raw_end_Rx = target_output.Rx;
+            double raw_end_Ry = target_output.Ry;
+            double raw_end_Rz = target_output.Rz;
+
+            // 计算原始变化量
+            double dx = raw_end_x - start_x;
+            double dy = raw_end_y - start_y;
+            double dz = raw_end_z - start_z;
+            double drx = raw_end_Rx - start_Rx;
+            double dry = raw_end_Ry - start_Ry;
+            double drz = raw_end_Rz - start_Rz;
+
+            bool is_limited = false;
+            // 位置变化量：按比例限幅（保持方向）
+            double pos_distance = sqrt(dx * dx + dy * dy + dz * dz);
+            if (pos_distance > MAX_POS_DELTA && pos_distance > 1e-6) // 避免除零
+            {
+                double scale = MAX_POS_DELTA / pos_distance;
+                dx = dx * scale;
+                dy = dy * scale;
+                dz = dz * scale;
+                is_limited = true;
+            }
+
+            // 姿态变化量：按比例限幅（保持方向）
+            double ori_distance = sqrt(drx * drx + dry * dry + drz * drz);
+            if (ori_distance > MAX_ORI_DELTA && ori_distance > 1e-6)
+            {
+                double scale = MAX_ORI_DELTA / ori_distance;
+                drx = drx * scale;
+                dry = dry * scale;
+                drz = drz * scale;
+                is_limited = true;
+            }
+
+            // 得到限幅后的最终终点
+            double end_x = start_x + dx;
+            double end_y = start_y + dy;
+            double end_z = start_z + dz;
+            double end_Rx = start_Rx + drx;
+            double end_Ry = start_Ry + dry;
+            double end_Rz = start_Rz + drz;
+
+            // 生成5个均匀间隔的插补点，机器人将每10ms执行一个点，50ms完成过渡
+            pos_vector_t joint_path;
+            jnt_vector_t jnt_path;
+
+            int sendnum=0;
+            auto AvailPathBufferSize = g_motion->getAvailPathBufferSize();
+            if(AvailPathBufferSize>2000)
+            sendnum=2;
+            else if(AvailPathBufferSize<1850)
+            sendnum=0;
+            else
+            sendnum=1;
+            for (int i = 0; i < sendnum; i++)
+            {
+                // 插值系数：5个点分4步，t从0到1，保证均匀间隔
+                // double t = i / 9.0;
+                double t = i / 1.0;
+                Crp::SRobotPosition point;
+                // 对6个位姿维度分别做线性插补
+                point.x = start_x + (end_x - start_x);
+                point.y = start_y + (end_y - start_y); // 此时指令执行在 GuidancePosInit，机器人完成初始化，等待外部命令的数据和启动。
+                point.z = start_z + (end_z - start_z);
+                point.Rx = start_Rx + (end_Rx - start_Rx);
+                point.Ry = start_Ry + (end_Ry - start_Ry);
+                point.Rz = start_Rz + (end_Rz - start_Rz);
+                joint_path.emplace_back(point);
+
+                Vector6 target_pose;
+                target_pose[0] = point.x;
+                target_pose[1] = point.y;
+                target_pose[2] = point.z;
+                target_pose[3] = point.Rx;
+                target_pose[4] = point.Ry;
+                target_pose[5] = point.Rz;
+                Vector6 ik_result = inverse_kinematics(target_pose, &init_joint, "euler");
+                Crp::SJointPosition jnt;
+                jnt.body[0] = ik_result[0];
+                jnt.body[1] = ik_result[1];
+                jnt.body[2] = ik_result[2];
+                jnt.body[3] = ik_result[3];
+                jnt.body[4] = ik_result[4];
+                jnt.body[5] = ik_result[5];
+                jnt_path.emplace_back(jnt);
+
+                sendpoint_last = point;
+                // printf("实时下发: J1=%.3f J2=%.3f J3=%.3f J4=%.3f J5=%.3f J6=%.3f\n",
+                //     ik_result[0], ik_result[1], ik_result[2], ik_result[3], ik_result[4], ik_result[5]);
+            }
+
+            //auto AvailPathBufferSize = g_motion->getAvailPathBufferSize();
+            printf("可用空间:=%.2f \n", (float)AvailPathBufferSize);
+
+            // 4) 单帧位姿下发
+            //g_motion->sendPath(joint_path.data(), joint_path.size(), TOOL_NO, USER_NO);  //按位姿控制
+            g_motion->sendPath(jnt_path.data(), jnt_path.size()); // 按关节角控制
+            Crp::EMovePathResult result = g_motion->movePath(5);
+            index++;
+            if (result == Crp::EMovePathResult::Success)
+            {
+                printf("start moving success...\n");
+            }
+
+            // 打印
+            // printf("实时下发: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f\n",
+            //     target_output.x, target_output.y, target_output.z, target_output.Rx, target_output.Ry, target_output.Rz);
+            // printf("%.2f", ChargeFinished);
+            auto now = std::chrono::system_clock::now();
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()) % 1000;
+            std::time_t t = std::chrono::system_clock::to_time_t(now);
+            // printf("[%02d:%02d:%02d.%03lld]\n",
+            //        (int)localtime(&t)->tm_hour,
+            //        (int)localtime(&t)->tm_min,
+            //        (int)localtime(&t)->tm_sec,
+            //        (long long int)ms.count());
+        }
+        if(ChargeFinished == 14 || ChargeFinished == 15) //插枪完成
+        {
+            gStopping = true;
+        }
+    }
+    if(ChargeFinished == 14)
+    {
+        printf("取枪完成\n");
+    }
+    if(ChargeFinished == 15)
+    {
+        printf("取枪失败\n");
+    }
+     //状态刷新
+    for(int j=0;j<15;j++)
+    {
+        g_CFuncflagtest = 0;
+        double pose_input_res[6] = {0}; // 创建力控输入位姿数组
+        double force_input_res[6] = {0};
+        EulerAngles2 ForceControl_pos = ForceControlFunZYX2(force_input_res, pose_input_res, g_CFuncflagtest); // 力控函数 EulerAngles2为笛卡尔位姿结构体
+    }
+
+    //**************在线模式切换部分****************** */
+    g_motion->finalize(Crp::EMotionType::Path); //结束发送点位
+    while (g_motion->getAvailPathBufferSize() < 2047)
+    {
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    g_motion->finalize(Crp::EMotionType::Path); //结束发送点位
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+    g_robot->stopProgram();//暂停程序
+    g_robot->setWorkMode(Crp::RM_Manual); //切换teach模式
+    g_robot->stopProgram();
+    g_robot->setWorkMode(Crp::RM_Playing); //切换play模式
+
+    //启动PP模式
+    // int p_status = g_robot->getProgramStatus();
+    // const char* program_now = g_robot->getProgramPath();
+    // if (program_now != nullptr) {
+    //     printf("当前程序路径: %s\n", program_now);
+    // } else {
+    //     printf("未获取到程序路径\n");
+    // }
+
+    //  if (!g_file->upload("data/guidanceInst.pro", "guidanceInst.pro"))
+    // {
+    //     printf("Fail to upload guidanceInst.pro\n");
+    //     return -1;
+    // }
+    if (!g_file->upload("data/guidanceInst.pro", "guidanceInst.pro"))
+    {
+        printf("Fail to upload guidanceInst.pro\n");
+        return -1;
+    }
+    if (!ensure_servo_ready_for_program_start("get_the_gun->guidanceInst"))
+    {
+        return -1;
+    }
+    if (!g_robot->startProgram("guidanceInst.pro", 0))
+    {
+         printf("Fail to start program  PP mode\n");
+         return -1;
+    }
+
+    // const char* program_now2 = g_robot->getProgramPath();
+    // if (program_now2 != nullptr) {
+    //     printf("当前程序路径: %s\n", program_now2);
+    // } else {
+    //     printf("未获取到程序路径\n");
+    // }
+
+     /****************已切换PP模式***************** */
+    // ===================== 退出清理 =======主循环中计算得到了力控插补路径 ==============
+    printf("正在退出...\n");
+    // 等待读取线程退出
+    if (read_thread.joinable())
+    {
+        read_thread.join();
+    }
+    printf("位姿读取已退出...\n");
+    // 在 Forcecontrol_ChargeIn 函数最后，线程 join 之前添加
+    // 设置退出标志
+    gStopping = true;
+    // 2. 等待一小段时间让线程自然退出
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    // 3. 使用 sudo 强制终止 simple_test 进程
+    printf("正在终止 simple_test 进程...\n");
+    // 获取 simple_test 进程的 PID 并杀死
+    system("ps aux | grep simple_test | grep -v grep | awk '{print $2}' | sudo xargs kill -9 2>/dev/null");
+    // 或者直接使用 pkill with sudo
+    system("sudo pkill -9 simple_test 2>/dev/null");
+
+    // 4. 等待线程退出（带超时）
+    auto wait_with_timeout = [](std::thread& t, const char* name, int timeout_ms) {
+        if (t.joinable()) {
+            auto start = std::chrono::steady_clock::now();
+            while (std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - start).count() < timeout_ms)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                if (!t.joinable()) return true;
+            }
+            if (t.joinable()) {
+                printf("警告: %s 线程超时，分离线程\n", name);
+                t.detach();
+                return false;
+            }
+        }
+        return true;
+    };
+    printf("等待关节角读取线程退出...\n");
+    wait_with_timeout(joint_thread, "joint_read", 1000);
+    printf("等待力传感器线程退出...\n");
+    wait_with_timeout(force_therad, "force_read", 2000);
+    if (joint_thread.joinable())
+    {
+        joint_thread.join();
+    }
+    if (force_therad.joinable())
+    {
+        force_therad.join();
+    }
+    printf("线程已关闭\n");
+    // 在等待 read_thread 之后
+    if (g_pose_log.is_open())
+    {
+        g_pose_log.close();
+        printf("位姿日志已保存至 %s\n", filename);
+    }
+
+    // if (g_robot->isServoOn())
+    // {
+    // }
     printf("已退出\n");
 
     return 0;

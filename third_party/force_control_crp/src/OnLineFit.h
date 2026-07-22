@@ -29,7 +29,7 @@ extern double MovDist;
 /*！<==============在线参数辨识（点位规划）=====================*/
 #define PLAN_POINTS_NUMS 3/*!<点位规划个数 */
 /*！<==============在线参数辨识（数据采集）=====================*/
-#define DATA_COLLECTION_FILTER_COUNTS 15   /*!<均值滤波个数 */
+#define DATA_COLLECTION_FILTER_COUNTS 10   /*!<均值滤波个数 */
 /*！<==============在线参数辨识（Z轴单步位移距离mm）=====================*/
 #define Z_DIR_MOVE_STEP_MM   10.f
 

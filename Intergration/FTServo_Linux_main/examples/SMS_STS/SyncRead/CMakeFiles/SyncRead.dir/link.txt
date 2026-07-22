@@ -1,0 +1,1 @@
+/usr/bin/c++   -std=c++11 -O3  -rdynamic CMakeFiles/SyncRead.dir/SyncRead.cpp.o  -o SyncRead   -L/home/nvidia/Downloads/HD/HD_0701/Intergration/FTServo_Linux_main/examples/SMS_STS/SyncRead/../../../src  -Wl,-rpath,/home/nvidia/Downloads/HD/HD_0701/Intergration/FTServo_Linux_main/examples/SMS_STS/SyncRead/../../../src -Wl,-Bstatic -lSCServo -Wl,-Bdynamic 

@@ -12,19 +12,22 @@ double lenLast[6] = { 0.f,0.f,0.f,0.f,0.f,0.f };
 double jntPos[6] = { 0.f,0.f,0.f,0.f,0.f,0.f };
 double T_last[4][4] = { {0.f,0.f,0.f,0.f},{0.f,0.f,0.f,0.f},{0.f,0.f,0.f,0.f},{0.f,0.f,0.f,0.f} };
 double T_init[4][4] = { {0.f,0.f,0.f,0.f},{0.f,0.f,0.f,0.f},{0.f,0.f,0.f,0.f},{0.f,0.f,0.f,0.f} };
-
+double T_coveropen[4][4] = { {0.f,0.f,0.f,0.f},{0.f,0.f,0.f,0.f},{0.f,0.f,0.f,0.f},{0.f,0.f,0.f,0.f} };
+double T_coverreturned[4][4] = { {0.f,0.f,0.f,0.f},{0.f,0.f,0.f,0.f},{0.f,0.f,0.f,0.f},{0.f,0.f,0.f,0.f} };
 double T_charged[4][4] = { {0.f,0.f,0.f,0.f},{0.f,0.f,0.f,0.f},{0.f,0.f,0.f,0.f},{0.f,0.f,0.f,0.f} };
 
 double jntPos_now[6] = { 0.f,0.f,0.f,0.f,0.f,0.f };
 
 double T_error_debug[4][4] = { {0,0,0,0},{0,0,0,0},{0,0,0,0},{0,0,0,0} };
 
+double Force_record[6] =  { 0.f,0.f,0.f,0.f,0.f,0.f };
+
 
 double Pos_input[6] = { 0.f,0.f,0.f,0.f,0.f,0.f };
-
+double Force_raw[6] = { 0.f,0.f,0.f,0.f,0.f,0.f };
 double Force[6] = { 0.f,0.f,0.f,0.f,0.f,0.f };
 double Force_Dealed[6] = { 10.f,10.f,10.f,2.f,2.f,2.f };
-double K = 100.f;
+double K = 80.f;
 double Kx = 200.f; //200
 double Ky = 200.f;
 double Kz = 200.f;
@@ -34,6 +37,7 @@ double T_now[4][4] = { {0,0,0,0},{0,0,0,0},{0,0,0,0},{0,0,0,0} };
 double T_next[4][4] = { {0,0,0,0},{0,0,0,0},{0,0,0,0},{0,0,0,0} };
 double T_next2[6] = { 0,0,0,0,0,0 };
 int pos_init = 0;
+int sin_count = 0;
 int SinWavecount = 0;
 int pos_adjust_init = 0;
 double FinalVal = 0;
@@ -49,10 +53,422 @@ double T_ForForceCmpBfr[4][4] = { {0,0,0,0},{0,0,0,0},{0,0,0,0},{0,0,0,0} };
 double JointForceCmp[6] = { 0.f,0.f,0.f,0.f,0.f,0.f };
 uint32_t g_CFuncflag = 0;
 
-double ChargeMaxMoveDistance = 0.1f;
+double ChargeMaxMoveDistance = 0.15f;
 double Forceinit_8 [6]={0,0,0,0,0,0};
-
+double Forceinit_9 [6]={0,0,0,0,0,0};
 EulerAngles2 result;
+
+
+double M  = 200.0;
+double Mr = 240.0;
+double Cx = 220.0; //100
+double Cy = 220.0;
+double Cz = 100.0;
+double Cr = 80.0;
+
+
+//模糊控制器自适应调节*************************
+
+#include <stdlib.h>
+
+/* ---------- 枚举 ---------- */
+typedef enum {
+    TRIANGULAR,
+    TRAPEZOIDAL
+} MFType;
+
+/* ---------- 隶属函数 ---------- */
+typedef struct {
+    MFType type;
+    double *params;      /* 参数数组: 三角形[a,b,c]; 梯形[a,b,c,d] */
+    int numParams;
+} MembershipFunction;
+
+/* ---------- 模糊变量 ---------- */
+typedef struct {
+    char *name;
+    double minVal, maxVal;
+    MembershipFunction *mfs;   /* 隶属函数数组 */
+    char **labels;             /* 对应的标签名称数组 */
+    int numMFs;
+} FuzzyVariable;
+
+/* ---------- 模糊规则 ---------- */
+typedef struct {
+    int *inputIndices;   /* 每个输入变量对应的隶属函数索引，长度等于输入变量个数 */
+    int *outputIndices;  /* 每个输出变量对应的隶属函数索引，长度等于输出变量个数 */
+    int numInputs;
+    int numOutputs;
+    double weight;
+} FuzzyRule;
+
+/* ---------- 模糊控制器 ---------- */
+typedef struct {
+    FuzzyVariable *inputs;
+    int numInputs;
+    FuzzyVariable *outputs;
+    int numOutputs;
+    FuzzyRule *rules;
+    int numRules;
+} FuzzyController;
+
+/* ---------- 四维模糊自适应阻抗控制器 ---------- */
+typedef struct {
+    double M_base, D_base;
+    double M_min, M_max;
+    double D_min, D_max;
+    double scale_M, scale_D;
+    double F_scale[2];
+    double T_scale[2];
+    double de_scale;
+    double prev_error;
+    FuzzyController fc;
+} FuzzyImpedanceController4D;
+
+/* ========== 隶属函数操作 ========== */
+static double mf_fuzzify(const MembershipFunction *mf, double x) {
+    if (mf->type == TRIANGULAR) {
+        double a = mf->params[0], b = mf->params[1], c = mf->params[2];
+        if (x <= a || x >= c) return 0.0;
+        if (x == b) return 1.0;
+        if (x < b) return (x - a) / (b - a);
+        else return (c - x) / (c - b);
+    } else { /* TRAPEZOIDAL */
+        double a = mf->params[0], b = mf->params[1], c = mf->params[2], d = mf->params[3];
+        if (x <= a || x >= d) return 0.0;
+        if (x >= b && x <= c) return 1.0;
+        if (x < b) return (x - a) / (b - a);
+        else return (d - x) / (d - c);
+    }
+}
+
+static double mf_getCenter(const MembershipFunction *mf) {
+    if (mf->type == TRIANGULAR)
+        return mf->params[1];
+    else /* TRAPEZOIDAL */
+        return (mf->params[1] + mf->params[2]) / 2.0;
+}
+
+/* ========== 模糊变量操作 ========== */
+FuzzyVariable* createFuzzyVariable(const char *name, double minVal, double maxVal) {
+    FuzzyVariable *var = (FuzzyVariable*)malloc(sizeof(FuzzyVariable));
+    var->name = (char*)malloc(strlen(name) + 1);
+    strcpy(var->name, name);
+    var->minVal = minVal;
+    var->maxVal = maxVal;
+    var->mfs = NULL;
+    var->labels = NULL;
+    var->numMFs = 0;
+    return var;
+}
+
+void freeFuzzyVariable(FuzzyVariable *var) {
+    if (!var) return;
+    free(var->name);
+    for (int i = 0; i < var->numMFs; i++) {
+        free(var->mfs[i].params);
+        free(var->labels[i]);
+    }
+    free(var->mfs);
+    free(var->labels);
+    free(var);
+}
+
+void addMF(FuzzyVariable *var, const char *label, MFType type, const double *params, int numParams) {
+    var->numMFs++;
+    var->mfs = (MembershipFunction*)realloc(var->mfs, var->numMFs * sizeof(MembershipFunction));
+    var->labels = (char**)realloc(var->labels, var->numMFs * sizeof(char*));
+    var->labels[var->numMFs - 1] = (char*)malloc(strlen(label) + 1);
+    strcpy(var->labels[var->numMFs - 1], label);
+    var->mfs[var->numMFs - 1].type = type;
+    var->mfs[var->numMFs - 1].numParams = numParams;
+    var->mfs[var->numMFs - 1].params = (double*)malloc(numParams * sizeof(double));
+    for (int i = 0; i < numParams; i++)
+        var->mfs[var->numMFs - 1].params[i] = params[i];
+}
+
+/* 计算变量对所有隶属函数的隶属度，返回动态数组，长度等于变量MF数 */
+double* fuzzifyVariable(const FuzzyVariable *var, double x, int *outSize) {
+    *outSize = var->numMFs;
+    double *mu = (double*)malloc(var->numMFs * sizeof(double));
+    for (int i = 0; i < var->numMFs; i++)
+        mu[i] = mf_fuzzify(&var->mfs[i], x);
+    return mu;
+}
+
+/* ========== 模糊规则操作 ========== */
+FuzzyRule* createRule(const int *inputIndices, int numInputs,
+                      const int *outputIndices, int numOutputs,
+                      double weight) {
+    FuzzyRule *rule = (FuzzyRule*)malloc(sizeof(FuzzyRule));
+    rule->numInputs = numInputs;
+    rule->numOutputs = numOutputs;
+    rule->inputIndices = (int*)malloc(numInputs * sizeof(int));
+    for (int i = 0; i < numInputs; i++) rule->inputIndices[i] = inputIndices[i];
+    rule->outputIndices = (int*)malloc(numOutputs * sizeof(int));
+    for (int i = 0; i < numOutputs; i++) rule->outputIndices[i] = outputIndices[i];
+    rule->weight = weight;
+    return rule;
+}
+
+void freeRule(FuzzyRule *rule) {
+    if (!rule) return;
+    free(rule->inputIndices);
+    free(rule->outputIndices);
+    free(rule);
+}
+
+/* ========== 模糊控制器操作 ========== */
+void initFuzzyController(FuzzyController *fc) {
+    fc->inputs = NULL;
+    fc->numInputs = 0;
+    fc->outputs = NULL;
+    fc->numOutputs = 0;
+    fc->rules = NULL;
+    fc->numRules = 0;
+}
+
+void freeFuzzyController(FuzzyController *fc) {
+    for (int i = 0; i < fc->numInputs; i++)
+        freeFuzzyVariable(fc->inputs + i);   /* 注意：这里假设变量是动态分配的 */
+    for (int i = 0; i < fc->numOutputs; i++)
+        freeFuzzyVariable(fc->outputs + i);
+    for (int i = 0; i < fc->numRules; i++)
+        freeRule(fc->rules + i);
+    free(fc->inputs);
+    free(fc->outputs);
+    free(fc->rules);
+}
+
+void addInput(FuzzyController *fc, FuzzyVariable *var) {
+    fc->numInputs++;
+    fc->inputs = (FuzzyVariable*)realloc(fc->inputs, fc->numInputs * sizeof(FuzzyVariable));
+    fc->inputs[fc->numInputs - 1] = *var;  /* 浅拷贝，注意变量必须动态分配，且内部指针独立 */
+    /* 注意：这里将变量拷贝到控制器中，原变量仍可释放，但为避免重复释放，建议调用者不再单独释放 */
+}
+
+void addOutput(FuzzyController *fc, FuzzyVariable *var) {
+    fc->numOutputs++;
+    fc->outputs = (FuzzyVariable*)realloc(fc->outputs, fc->numOutputs * sizeof(FuzzyVariable));
+    fc->outputs[fc->numOutputs - 1] = *var;
+}
+
+void addRule(FuzzyController *fc, FuzzyRule *rule) {
+    fc->numRules++;
+    fc->rules = (FuzzyRule*)realloc(fc->rules, fc->numRules * sizeof(FuzzyRule));
+    fc->rules[fc->numRules - 1] = *rule;   /* 浅拷贝，规则内部指针需独立管理 */
+    /* 注意：这里也进行浅拷贝，调用者不应再释放原规则，否则内部指针失效 */
+}
+
+/* 模糊推理：输入向量（长度等于输入变量数），返回输出向量（长度等于输出变量数），调用者负责释放 */
+double* evaluateFuzzyController(const FuzzyController *fc, const double *inVals, int *outSize) {
+    *outSize = fc->numOutputs;
+    double *outputVals = (double*)calloc(fc->numOutputs, sizeof(double));
+
+    /* 1. 计算所有输入变量的隶属度 */
+    double **inputMUs = (double**)malloc(fc->numInputs * sizeof(double*));
+    int *muSizes = (int*)malloc(fc->numInputs * sizeof(int));
+    for (int i = 0; i < fc->numInputs; i++) {
+        inputMUs[i] = fuzzifyVariable(&fc->inputs[i], inVals[i], &muSizes[i]);
+    }
+
+    /* 2. 计算每条规则的激活强度（取小） */
+    double *ruleStrengths = (double*)malloc(fc->numRules * sizeof(double));
+    for (int r = 0; r < fc->numRules; r++) {
+        const FuzzyRule *rule = &fc->rules[r];
+        double strength = 1.0;
+        for (int j = 0; j < rule->numInputs; j++) {
+            int mfIdx = rule->inputIndices[j];
+            /* 注意：inputMUs[j][mfIdx] 对应第j个输入变量的第mfIdx个隶属度 */
+            if (mfIdx < muSizes[j]) {
+                double mu = inputMUs[j][mfIdx];
+                if (mu < strength) strength = mu;
+            } else {
+                strength = 0.0;
+                break;
+            }
+        }
+        strength *= rule->weight;
+        ruleStrengths[r] = strength;
+    }
+
+    /* 3. 中心平均解模糊 */
+    for (int outIdx = 0; outIdx < fc->numOutputs; outIdx++) {
+        double sumStrength = 0.0;
+        double sumCenterStrength = 0.0;
+        for (int r = 0; r < fc->numRules; r++) {
+            const FuzzyRule *rule = &fc->rules[r];
+            if (rule->numOutputs <= outIdx) continue;
+            int mfIdx = rule->outputIndices[outIdx];
+            double strength = ruleStrengths[r];
+            if (strength == 0.0) continue;
+            const MembershipFunction *mf = &fc->outputs[outIdx].mfs[mfIdx];
+            double center = mf_getCenter(mf);
+            sumStrength += strength;
+            sumCenterStrength += strength * center;
+        }
+        if (sumStrength > 0.0)
+            outputVals[outIdx] = sumCenterStrength / sumStrength;
+        else
+            outputVals[outIdx] = 0.0;
+    }
+
+    /* 释放临时内存 */
+    for (int i = 0; i < fc->numInputs; i++)
+        free(inputMUs[i]);
+    free(inputMUs);
+    free(muSizes);
+    free(ruleStrengths);
+
+    return outputVals;
+}
+
+/* ========== 四维阻抗控制器 ========== */
+void initImpedanceController(FuzzyImpedanceController4D *ctrl,
+                             double M0, double D0,
+                             double scaleM, double scaleD,
+                             double Mmin, double Mmax,
+                             double Dmin, double Dmax,
+                             const double Fsc[2],
+                             const double Tsc[2],
+                             double deSc) {
+    ctrl->M_base = M0;
+    ctrl->D_base = D0;
+    ctrl->scale_M = scaleM;
+    ctrl->scale_D = scaleD;
+    ctrl->M_min = Mmin;
+    ctrl->M_max = Mmax;
+    ctrl->D_min = Dmin;
+    ctrl->D_max = Dmax;
+    ctrl->F_scale[0] = Fsc[0];
+    ctrl->F_scale[1] = Fsc[1];
+    ctrl->T_scale[0] = Tsc[0];
+    ctrl->T_scale[1] = Tsc[1];
+    ctrl->de_scale = deSc;
+    ctrl->prev_error = 0.0;
+
+    /* 初始化模糊控制器 */
+    initFuzzyController(&ctrl->fc);
+
+    /* 创建输入变量：误差 e */
+    FuzzyVariable *e = createFuzzyVariable("error", -1.0, 1.0);
+    double params_e_NB[] = { -1.2, -0.5, 0.0 };
+    double params_e_ZO[] = { -0.5, 0.0, 0.5 };
+    double params_e_PB[] = { 0.0, 0.5, 1.2 };
+    addMF(e, "NB", TRIANGULAR, params_e_NB, 3);
+    addMF(e, "ZO", TRIANGULAR, params_e_ZO, 3);
+    addMF(e, "PB", TRIANGULAR, params_e_PB, 3);
+    addInput(&ctrl->fc, e);
+    /* 注意：此时e已被拷贝，我们不单独释放，由控制器统一释放 */
+
+    /* 创建输入变量：误差变化率 de */
+    FuzzyVariable *de = createFuzzyVariable("error_dot", -1.0, 1.0);
+    double params_de_NB[] = { -1.2, -0.5, 0.0 };
+    double params_de_ZO[] = { -0.5, 0.0, 0.5 };
+    double params_de_PB[] = { 0.0, 0.5, 1.2 };
+    addMF(de, "NB", TRIANGULAR, params_de_NB, 3);
+    addMF(de, "ZO", TRIANGULAR, params_de_ZO, 3);
+    addMF(de, "PB", TRIANGULAR, params_de_PB, 3);
+    addInput(&ctrl->fc, de);
+
+    /* 创建输出变量：ΔM */
+    FuzzyVariable *dM = createFuzzyVariable("delta_M", -1.0, 1.0);
+    double params_dM_NB[] = { -1.2, -0.5, 0.0 };
+    double params_dM_ZO[] = { -0.5, 0.0, 0.5 };
+    double params_dM_PB[] = { 0.0, 0.5, 1.2 };
+    addMF(dM, "NB", TRIANGULAR, params_dM_NB, 3);
+    addMF(dM, "ZO", TRIANGULAR, params_dM_ZO, 3);
+    addMF(dM, "PB", TRIANGULAR, params_dM_PB, 3);
+    addOutput(&ctrl->fc, dM);
+
+    /* 创建输出变量：ΔD */
+    FuzzyVariable *dD = createFuzzyVariable("delta_D", -1.0, 1.0);
+    double params_dD_NB[] = { -1.2, -0.5, 0.0 };
+    double params_dD_ZO[] = { -0.5, 0.0, 0.5 };
+    double params_dD_PB[] = { 0.0, 0.5, 1.2 };
+    addMF(dD, "NB", TRIANGULAR, params_dD_NB, 3);
+    addMF(dD, "ZO", TRIANGULAR, params_dD_ZO, 3);
+    addMF(dD, "PB", TRIANGULAR, params_dD_PB, 3);
+    addOutput(&ctrl->fc, dD);
+
+    /* 添加9条规则，索引对应：0=NB, 1=ZO, 2=PB */
+    /* 规则：输入 [e, de] -> 输出 [ΔM, ΔD] */
+    int in0[] = {0,0}; int out0[] = {0,0}; addRule(&ctrl->fc, createRule(in0,2,out0,2,1.0));
+    int in1[] = {0,1}; int out1[] = {1,1}; addRule(&ctrl->fc, createRule(in1,2,out1,2,1.0));
+    int in2[] = {0,2}; int out2[] = {1,1}; addRule(&ctrl->fc, createRule(in2,2,out2,2,1.0));
+    int in3[] = {1,0}; int out3[] = {1,1}; addRule(&ctrl->fc, createRule(in3,2,out3,2,1.0));
+    int in4[] = {1,1}; int out4[] = {2,2}; addRule(&ctrl->fc, createRule(in4,2,out4,2,1.0));
+    int in5[] = {1,2}; int out5[] = {1,1}; addRule(&ctrl->fc, createRule(in5,2,out5,2,1.0));
+    int in6[] = {2,0}; int out6[] = {1,1}; addRule(&ctrl->fc, createRule(in6,2,out6,2,1.0));
+    int in7[] = {2,1}; int out7[] = {1,1}; addRule(&ctrl->fc, createRule(in7,2,out7,2,1.0));
+    int in8[] = {2,2}; int out8[] = {0,0}; addRule(&ctrl->fc, createRule(in8,2,out8,2,1.0));
+}
+
+void freeImpedanceController(FuzzyImpedanceController4D *ctrl) {
+    freeFuzzyController(&ctrl->fc);
+}
+
+/* 计算四维力误差的加权范数（标量） */
+static double computeErrorNorm(const FuzzyImpedanceController4D *ctrl,
+                               const double F_curr[4],
+                               const double F_ref[4]) {
+    double sumF = 0.0;
+    for (int i = 0; i < 2; i++) {
+        double e = (F_ref[i] - F_curr[i]) / ctrl->F_scale[i];
+        sumF += e * e;
+    }
+    double sumT = 0.0;
+    for (int i = 0; i < 2; i++) {
+        double e = (F_ref[i+2] - F_curr[i+2]) / ctrl->T_scale[i];
+        sumT += e * e;
+    }
+    return sqrt(sumF + sumT);
+}
+
+/* 主更新函数 */
+void updateImpedance(FuzzyImpedanceController4D *ctrl,
+                     const double F_curr[4],
+                     const double F_ref[4],
+                     double dt,
+                     double *M_out, double *D_out) {
+    /* 1. 计算标量误差 */
+    double error = computeErrorNorm(ctrl, F_curr, F_ref);
+
+    /* 2. 计算误差变化率 */
+    double error_dot = (error - ctrl->prev_error) / dt;
+    ctrl->prev_error = error;
+
+    /* 3. 归一化到 [-1,1] */
+    double e_norm = error;   /* 实际可除以期望最大误差，此处直接使用，由缩放因子控制 */
+    double de_norm = error_dot / ctrl->de_scale;
+    if (e_norm > 1.0) e_norm = 1.0;
+    if (e_norm < -1.0) e_norm = -1.0;
+    if (de_norm > 1.0) de_norm = 1.0;
+    if (de_norm < -1.0) de_norm = -1.0;
+
+    /* 4. 模糊推理 */
+    double inVals[2] = { e_norm, de_norm };
+    int outSize;
+    double *out = evaluateFuzzyController(&ctrl->fc, inVals, &outSize);
+    double delta_M = (outSize > 0) ? out[0] : 0.0;
+    double delta_D = (outSize > 1) ? out[1] : 0.0;
+    free(out);
+
+    /* 5. 计算并限制参数 */
+    double M = ctrl->M_base + delta_M * ctrl->scale_M;
+    double D = ctrl->D_base + delta_D * ctrl->scale_D;
+    if (M < ctrl->M_min) M = ctrl->M_min;
+    if (M > ctrl->M_max) M = ctrl->M_max;
+    if (D < ctrl->D_min) D = ctrl->D_min;
+    if (D > ctrl->D_max) D = ctrl->D_max;
+
+    *M_out = M;
+    *D_out = D;
+}
+
+
+
+//模糊控制器自适应调节**************************
 
 
 /* tansig激活函数：2/(1+exp(-2*x)) - 1 */
@@ -850,12 +1266,6 @@ void ForceControl3(
     double T_now[4][4],
     double T_next[4][4])
 {
-    const double M  = 200.0;
-    const double Mr = 240.0;
-    const double Cx = 100.0; //100
-    const double Cy = 100.0;
-    const double Cz = 100.0;
-    const double Cr = 80.0;
 
 	const double DRIFT_COMPENSATION = 0.3;   // 漂移自动回正刚度
 
@@ -959,7 +1369,7 @@ void ForceControl3(
     }
 
     // ===================== 标准阻抗控制 =====================
-	acc[0] = (F_world[0] - Cx*velLast[0] - Kx*err[0]) / M;
+    acc[0] = (F_world[0] - Cx*velLast[0] - Kx*err[0]) / M;
     acc[1] = (F_world[1] - Cy*velLast[1] - Ky*err[1]) / M;
     acc[2] = (F_world[2] - Cz*velLast[2] - Kz*err[2]) / M;
     acc[3] = (F_world[3] - Cr*velLast[3] - effective_Kr[0]*err[3]) / Mr;
@@ -1011,11 +1421,160 @@ void ForceControlfor5U(
 	double T_now[4][4],
 	double T_next[4][4])
 {
-	const double M = 25.0;
+	const double M = 10.0;
 	const double Mr = 240.0;
 	const double Cx = 100.0;
 	const double Cy = 100.0;
-	const double Cz = 2000.0;
+	const double Cz = 500.0;
+	const double Cr = 80.0;
+
+	const double DRIFT_COMPENSATION = 0.3; // 漂移自动回正刚度
+
+	double W_transform[6][6] = {0};
+	double F_world[6] = {0};
+	double R_now[3][3] = {0};
+	double p_now[3] = {0};
+	double R_err[3][3] = {0};
+	double R_temp[3][3] = {0};
+	double w_vec[3] = {0};
+	double acc[6] = {0};
+	double vel[6] = {0};
+	double d_pos[6] = {0};
+	double err[6] = {0};
+
+	// 提取 T_now 的旋转矩阵 R_now[3][3]
+	for (int i = 0; i < 3; i++)
+	{
+		for (int j = 0; j < 3; j++)
+			R_now[i][j] = T_init[i][j];
+	}
+	p_now[0] = T_init[0][3];
+	p_now[1] = T_init[1][3];
+	p_now[2] = T_init[2][3];
+
+	// 构建正确的力旋量变换矩阵
+	for (int i = 0; i < 3; i++)
+	{
+		for (int j = 0; j < 3; j++)
+		{
+			W_transform[i][j] = R_now[i][j];
+			W_transform[i + 3][j + 3] = R_now[i][j];
+		}
+	}
+
+	// 叉乘矩阵 S(p) * R
+	double skew[3][3] = {
+		{0, -p_now[2], p_now[1]},
+		{p_now[2], 0, -p_now[0]},
+		{-p_now[1], p_now[0], 0}};
+	double skewR[3][3] = {0};
+	matrix_multiply_3x3_unrolled(skew, R_now, skewR);
+	for (int i = 0; i < 3; i++)
+		for (int j = 0; j < 3; j++)
+			W_transform[i + 3][j] = skewR[i][j];
+
+	// 力坐标变换
+	matrix_mult_6x6_6x1(W_transform, Force, F_world);
+
+	// ====================== 【稳定核心：力矩死区】 ======================
+	for (int i = 3; i < 6; i++)
+	{
+		if (fabs(F_world[i]) < 0.1)
+			F_world[i] = 0.0;
+	}
+	// ===================== 计算真实姿态偏差 =====================
+	for (int i = 0; i < 3; i++)
+		err[i] = T_now[i][3] - T_init[i][3];
+
+	// 提取 T_init 旋转矩阵
+	double R_init[3][3] = {0};
+	for (int i = 0; i < 3; i++)
+		for (int j = 0; j < 3; j++)
+			R_init[i][j] = T_init[i][j];
+
+	double R_init_T[3][3] = {0};
+	transPot(R_init_T, R_init); // 现在类型完全匹配
+
+	double R_rel[3][3] = {0};
+	matrix_multiply_3x3_unrolled(R_now, R_init_T, R_rel);
+
+	double angErr[3] = {0};
+	Matrix2AxisAngle(R_rel, angErr);
+	for (int i = 0; i < 3; i++)
+		err[i + 3] = angErr[i];
+	// ====================== 【根治漂移：无外力时自动回正】 ======================
+	double effective_Kr[3] = {0};
+	for (int i = 0; i < 3; i++)
+	{
+		if (fabs(F_world[i + 3]) < 1e-3)
+		{
+			effective_Kr[i] = Kr + DRIFT_COMPENSATION; // 无外力 → 加回正力
+		}
+		else
+		{
+			effective_Kr[i] = Kr; // 有力矩 → 柔顺
+		}
+	}
+
+	// ===================== 标准阻抗控制 =====================
+	acc[0] = (F_world[0] - Cx * velLast[0] - Kx * err[0]) / M;
+	acc[1] = (F_world[1] - Cy * velLast[1] - Ky * err[1]) / M;
+	acc[2] = (F_world[2] - Cz * velLast[2] - Kz * err[2]) / M;
+	acc[3] = (F_world[3] - Cr * velLast[3] - effective_Kr[0] * err[3]) / Mr;
+	acc[4] = (F_world[4] - Cr * velLast[4] - effective_Kr[1] * err[4]) / Mr;
+	acc[5] = (F_world[5] - Cr * velLast[5] - effective_Kr[2] * err[5]) / Mr;
+
+	for (int i = 0; i < 6; i++)
+	{
+		vel[i] = velLast[i] + acc[i] * dt;
+		d_pos[i] = vel[i] * dt;
+		velLast[i] = vel[i];
+	}
+
+	// 旋转量
+	eye_4x4(T_next);
+	w_vec[0] = d_pos[3];
+	w_vec[1] = d_pos[4];
+	w_vec[2] = d_pos[5];
+	expm_rodrigues(w_vec, R_err);
+
+	// 用初始姿态作为基准，保证不飘
+	matrix_multiply_3x3_unrolled(R_err, R_init, R_temp);
+
+	// 输出新位姿
+	for (int i = 0; i < 3; i++)
+	{
+		T_next[i][3] = T_now[i][3] + d_pos[i];
+		for (int j = 0; j < 3; j++)
+			T_next[i][j] = R_temp[i][j];
+	}
+	T_next[3][0] = T_next[3][1] = T_next[3][2] = 0.0;
+	T_next[3][3] = 1.0;
+
+	// 更新历史位姿
+	for (int i = 0; i < 4; i++)
+		for (int j = 0; j < 4; j++)
+			T_last[i][j] = T_next[i][j];
+}
+
+void ForceControlfor9U(
+	double Force[6],
+	double Kx, double Ky, double Kz,
+	double Kr,
+	double dt,
+	double velLast[6],
+	double lenLast[6],
+	double T_init[4][4],
+	double T_last[4][4],
+	double T_now[4][4],
+	double T_next[4][4],
+	double Fzworld)
+{
+	const double M = 200.0;
+	const double Mr = 240.0;
+	const double Cx = 100.0;
+	const double Cy = 100.0;
+	const double Cz = 100.0;
 	const double Cr = 80.0;
 
 	const double DRIFT_COMPENSATION = 0.3; // 漂移自动回正刚度
@@ -1109,7 +1668,7 @@ void ForceControlfor5U(
 	// ===================== 标准阻抗控制 =====================
 	acc[0] = (F_world[0] - Cx * velLast[0] - Kx * err[0]) / M;
 	acc[1] = (F_world[1] - Cy * velLast[1] - Ky * err[1]) / M;
-	acc[2] = (F_world[2] - Cz * velLast[2] - Kz * err[2]) / M;
+	acc[2] = (F_world[2]+Fzworld - Cz * velLast[2] - Kz * err[2]) / M;
 	acc[3] = (F_world[3] - Cr * velLast[3] - effective_Kr[0] * err[3]) / Mr;
 	acc[4] = (F_world[4] - Cr * velLast[4] - effective_Kr[1] * err[4]) / Mr;
 	acc[5] = (F_world[5] - Cr * velLast[5] - effective_Kr[2] * err[5]) / Mr;
@@ -1444,7 +2003,6 @@ void ResetForceControlRuntimeState(void)
 	g_MoveDistance = 0.f;
 	pos_adjust_count = 0;
 	vel_clearflag = 0;
-	g_CFuncflag = 0;
 	OnlineFitRestCnts = 0;
 
 	memset(velLast, 0, sizeof(velLast));
@@ -1466,6 +2024,9 @@ void ResetForceControlRuntimeState(void)
 	memset(JointForceCmp, 0, sizeof(JointForceCmp));
 	memset(Forceinit_8, 0, sizeof(Forceinit_8));
 
+	ZeroInFlg = 0;
+	memset(ZeroCmpBaisArr, 0, sizeof(ZeroCmpBaisArr));
+
 	ForceControl_Init();
 	ResetOnlineFitAll();
 }
@@ -1485,6 +2046,7 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 	for (int cnts = 0; cnts < 6; cnts++)
 	{
 		ForceArr[cnts] = Force[cnts]; //六维力传感器数据
+		Force_raw[cnts]=Force[cnts];
 	}
 
 	MovMean(ForceArr);
@@ -1629,22 +2191,26 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 
 	for (int i = 0; i < 3; i++)
 	{
-		if (Force[i] > -10.f && Force[i] < 10.f)
+		if (Force[i] > -8.f && Force[i] < 8.f)
 		{
 			Force[i] = 0.f;
 		}
 	}
 	for (int i = 3; i < 6; i++)
 	{
-		if (Force[i] > -3 && Force[i] < 3)
+		if (Force[i] > -3.f && Force[i] < 3.f)
 		{
 			Force[i] = 0.f;
 		}
 	}
 	ForceAftCmp[5] = 0.f; //Z轴力矩屏蔽
 	// printf("当前辨识值=%f ,%f ,%f,%f,%f,%f\n",Force[0],Force[1],Force[2],Force[3],Force[4],Force[5]);
-	
-	if(FitDoneFlg==1)
+	for(int j=0;j<6;j++)
+	{
+		Force_record[j] = Force[j];
+	}
+	//printf("当前状态1=%f ,%d,%d \n",ChargeFinished,pos_init, FitDoneFlg);
+	if(FitDoneFlg==1 || 5U == g_CFuncflag || 6U == g_CFuncflag|| 0U == g_CFuncflag)
 	//if(1)
 	{
 				//开始插枪力控运行标志位
@@ -1652,6 +2218,7 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 		{
 			//位姿初始化
 			if (0U == pos_init )
+			
 			{
 				ChargeFinished = 0.f; //开始插枪标志位
 				//进力控时刻，力控函数初始化
@@ -1669,6 +2236,44 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 			{
 				
 				double Fz = 20.f;
+				if(abs(Force[3]) > 6.f && abs(Force[4]) > 6.f)
+				{
+					Cr = 50.0;//50.0
+				}
+				else
+				{
+					Cr = 100.0;//100.0
+				}
+				//******************参数自适应调节************************************
+    			/* 初始化控制器参数 */
+    			// double M0 = 240.0, D0 = 80.0;
+    			// double scaleM = 50.0, scaleD = 50.0;
+    			// double Mmin = 50.0, Mmax = 300.0;
+    			// double Dmin = 20.0, Dmax = 200.0;
+    			// double Fsc[2] = {10.0, 10.0};   /* 力缩放 */
+    			// double Tsc[2] = {5.0, 5.0};     /* 力矩缩放 */
+    			// double deSc = 10.0;
+
+    			// FuzzyImpedanceController4D ctrl;
+    			// initImpedanceController(&ctrl, M0, D0, scaleM, scaleD,
+                //             Mmin, Mmax, Dmin, Dmax,
+                //             Fsc, Tsc, deSc);
+
+				// /* 设定参考力（期望值） */
+    			// double F_ref[4] = {0.0, 0.0, 0.0, 0.0};   /* Fx, Fy, Mx, My */
+				// double F_curr[4] = {0.0, 0.0, 0.0, 0.0};
+				// F_curr[0] = Force[0];
+				// F_curr[1] = Force[1];
+				// F_curr[2] = Force[3];
+				// F_curr[3] = Force[4];
+    			// double M_out, D_out;
+				// /* 调用模糊自适应更新 */
+        		// updateImpedance(&ctrl, F_curr, F_ref, dt, &M_out, &D_out);
+
+				// Mr = M_out;
+				// Cr = D_out;
+
+				//******************参数自适应调节************************************
 				//添加虚拟力
 				//当前所受力矩较小时，正常按照行程给定虚拟力
 				if (abs(Force[3]) < 6.f && abs(Force[4]) < 6.f)
@@ -1713,21 +2318,22 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 				{
 					pos_init = 1;
 				}
-				double MyControl = 100 * sin(2 * M_PI * pos_init / max);
+				double MyControl = 5 * sin(2 * M_PI * pos_init / max);  //10
 
 				if (SinWavecount % 20 == 0)
 				{
 					FinalVal = MyControl;
 				}
-				//Force[4] += FinalVal; //摇摆插枪暂时未启用
+				//Force[4] += FinalVal;
+				Force[3] += FinalVal; //摇摆插枪暂时未启用
 				//六维力 力矩效果权重
 				for (int i = 3; i < 6; i++)
 				{
-					Force[i] = Force[i] * 1.5f;//50.5
+					Force[i] = Force[i] * 70.5f;//50.5
 				}
 				//六维力  力效果权重
-				Force[0] = Force[0] * 0.f;
-				Force[1] = Force[1] * 0.f;
+				Force[0] = Force[0] * 4.0f;
+				Force[1] = Force[1] * 4.0f;
 
 				//力控部分  Z轴虚拟力
 				//ForceControl(Force, K, dt, velLast, lenLast, T_init, T_last, T_now, T_next);
@@ -1768,8 +2374,12 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 				}
 
 				//插枪成功判断 若行程大于阈值2，且受到Z向阻力大于100 x y方向力小于20，则插枪成功，直接输出输入的位姿，力控计算结果不在输出  &&(Force[0] < 20.f)&&(Force[1] < 20.f)
-				//if ((Movedistance > 0.043f) && (RealForceZ < -70.f))     
-				if ((Movedistance > 0.04f)&& (RealForceZ < -70.f))   
+				double Chargedistance = 0.043f;//45
+				if(RealForceZ < -110.f)
+				{
+					Chargedistance = 0.048f;//0.05  115
+				}
+				if (((Movedistance > Chargedistance)&& (RealForceZ < -115.f))||(Movedistance > 0.053f))   
 				{
 					ChargeFinished = 1.f;
 					if(vel_clearflag == 3)
@@ -1870,7 +2480,7 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 		else if (3U == g_CFuncflag)
 		{
 			//位姿初始化
-			if (pos_init == 0U && ChargeFinished == 6.f)
+			if (pos_init < 200U )
 			{
 				ChargeFinished = 3.f; //开始拔枪标志位
 				//进力控时刻，力控函数初始化
@@ -1882,11 +2492,20 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 				ForceControl_Init();
 				pos_adjust_count = 0.f;
 				vel_clearflag = 0;
-				PoseControl = rotationMatrixToEulerXYZ2(T_now);
+				PoseControl = rotationMatrixToEulerXYZ2(T_charged);//T_now
 				g_MoveDistance = 0;
+				sin_count = 0;
 			}
 			else
 			{
+				if(abs(Force[3]) > 6.f && abs(Force[4]) > 6.f)
+				{
+					Cr = 40.0;//40.0
+				}
+				else
+				{
+					Cr = 180.0;//180.0
+				}
 				double Fz = 0;
 				//添加虚拟力
 				if(g_MoveDistance<0.03)
@@ -1897,13 +2516,14 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 				{
 					Fz = -50.f;
 				}
-				if (abs(Force[3]) < 8.f && abs(Force[4]) < 8.f)
+				if ((abs(Force[3]) < 6.f && abs(Force[4]) < 6.f)||g_MoveDistance>0.03f)
 				{
-					//Fz = -80.f;
+					
 					pos_adjust_count = 0.f;
 				}
 				else
 				{
+					
 					pos_adjust_count++;
 					if (pos_adjust_count < 3.f) //超过阈值100ms以内力和力矩数据均为0
 					{
@@ -1918,39 +2538,53 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 							velLast[i] = 0.f;
 						}
 					}
+					if(g_MoveDistance<0.01f)
+					{
+						Fz = -10.f;
+						for (int i = 0; i < 3; i++)
+						{
+							velLast[i] = 0.f;
+						}
+					}
 				}
+				double RealForceZ = Force[2];
 				Force[2] = Fz;
 				//六维力 力矩效果放大
 				//添加虚拟力矩-摇摆控制
+				sin_count++;
 				double max = 100.f / 2.f; //分母为频率
-				if (pos_init > max)
+				if (sin_count > max)
 				{
-					pos_init = 1;
+					sin_count = 1;
 				}
-				double MyControl = 50 * sin(2 * M_PI * pos_init / max);
+				double MyControl = 20 * sin(2 * M_PI * sin_count / max);
 
 				if (SinWavecount % 20 == 0)
 				{
 					FinalVal = MyControl;
 				}
-				Force[4] += FinalVal; //摇摆插枪暂时未启用
-
+				if(g_MoveDistance<0.04)
+				{
+					Force[4] += FinalVal; //摇摆插枪暂时未启用
+					Force[3] += FinalVal;
+				}
+				
 
 				for (int i = 3; i < 6; i++)
 				{
-					Force[i] = Force[i] * 3.5f;
+					Force[i] = Force[i] * 20.5f;
 				}
-				Force[0] = 0.f;
-				Force[1] = 0.f;
+				//Force[0] = 0.f;
+				//Force[1] = 0.f;
 				Force[5] = 0.f;
 				//力控部分  Z轴10Nm虚拟力
 				//ForceControl(Force, K, dt, velLast, lenLast, T_init, T_last, T_now, T_next);
 				ForceControl3(Force, Kx, Ky, Kz, K, dt, velLast, lenLast, T_init, T_last, T_now, T_next);
 
-				pos_init++;
-				if (pos_init > 1000)
+				sin_count++;
+				if (sin_count > 1000)
 				{
-					pos_init = 1000;
+					sin_count = 1000;
 				}
 
 				//计算机械臂末端空间位移量 单位为m
@@ -1964,6 +2598,24 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 				if (Movedistance > ChargeMaxMoveDistance)
 				{
 					ChargeFinished = 4.f;
+					if(vel_clearflag == 0)
+					{
+						for (int i = 0; i < 4; i++)
+						{
+							for (int j = 0; j < 4; j++)
+							{
+								T_charged[i][j] = T_now[i][j];
+				
+							}
+						}
+						
+						vel_clearflag = 1;
+					}
+				}
+				
+				if(RealForceZ > 200.f)
+				{
+					ChargeFinished = 5.f;
 					if(vel_clearflag == 0)
 					{
 						for (int i = 0; i < 4; i++)
@@ -1992,7 +2644,8 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 				//拔枪失败
 				else
 				{
-
+					PoseControl = rotationMatrixToEulerXYZ2(T_charged);
+					printf("阻力超过设定值，拔枪失败\n");
 				}
 			}
 		}
@@ -2051,25 +2704,25 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 			// PoseControl.pitch = pose_input_stable[4];
 			// PoseControl.yaw = pose_input_stable[5];
 			//******************************************************** */
-			pose_to_transform(pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], T_init);
+			// pose_to_transform(pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], T_init);
 
-			double DirX = T_init[0][2];
-			double DirY = T_init[1][2];
-			double DirZ = T_init[2][2];
+			// double DirX = T_init[0][2];
+			// double DirY = T_init[1][2];
+			// double DirZ = T_init[2][2];
 
-			double step_mm = 0.0001;
-			double xx = pose[0] + DirX * step_mm;
-			double yy = pose[1] + DirY * step_mm;
-			double zz = pose[2] + DirZ * step_mm;
+			// double step_mm = 0.0001;
+			// double xx = pose[0] + DirX * step_mm;
+			// double yy = pose[1] + DirY * step_mm;
+			// double zz = pose[2] + DirZ * step_mm;
 
-			PoseControl.X = xx;
-			PoseControl.Y = yy;
-			PoseControl.Z = zz;
-			PoseControl.roll = pose_input_stable[3];
-			PoseControl.pitch = pose_input_stable[4];
-			PoseControl.yaw = pose_input_stable[5];
+			// PoseControl.X = xx;
+			// PoseControl.Y = yy;
+			// PoseControl.Z = zz;
+			// PoseControl.roll = pose_input_stable[3];
+			// PoseControl.pitch = pose_input_stable[4];
+			// PoseControl.yaw = pose_input_stable[5];
 
-			printf("法向量测试 \n ");
+			// printf("法向量测试 \n ");
 
 
 		}
@@ -2079,11 +2732,12 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 			static uint32_t zero_cnt = 0;
 			static float openCover_Flag = 0.f;   // 1:正向力控 2:等待回退 3:反向回退 4:完成
 			static double Force_init[6];
-			static uint32_t pos_init = 0;
 			static uint8_t task_completed = 0;   // 任务完成标志
+			static uint8_t skip_pose = 0;
 
 			if(0U == pos_init)
 			{
+				
 				// 进入力控：记录初始位姿、力零点、初始化力控
 				pose_to_transform(pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], T_init);
 				pose_to_transform(pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], T_last);
@@ -2095,14 +2749,15 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 				ChargeFinished = 15.f;
 				zero_cnt = 0;
 				task_completed = 0;
+				skip_pose = 0;
 				for (int i = 0; i < 6; i++)
-					Force_init[i] = Force[i];
+					Force_init[i] = Force_raw[i];
 				
 			}
 			else if(task_completed)
 			{
 				// 任务已完成，保持初始位姿，不再执行力控
-				PoseControl = rotationMatrixToEulerXYZ2(T_init);
+				PoseControl = rotationMatrixToEulerXYZ2(T_coverreturned);
 				// 如需重新触发，可在外部复位 pos_init 和 task_completed
 			}
 			else
@@ -2110,18 +2765,21 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 				// 刚度设置（保持原逻辑）
 				Kx = 0; Ky = 0; Kz = 0; K = 0;
 
-				double Fz = 10.0;   // 降低开盖基准力（原30过大）
+				double Fz = 12.0;   // 降低开盖基准力（原30过大）
 				// 力零点偏移
+				// printf("z轴原始状态:=%.2f\n",
+				// 	Force_raw[2]);
+				// 执行力控
 				for (int i = 0; i < 6; i++)
 				{
-					Force[i] = Force[i] - Force_init[i];
+					Force_raw[i] = Force_raw[i] - Force_init[i];
 					if (i !=  2)
-						Force[i] = 0.0;
+						Force_raw[i] = 0.0;
 
 					//Force_overall[i]=Force[i];
 				}
-
-				if (Force[2]>100||Force[2]<-100)
+				double Forcez_real = Force_raw[2];
+				if (Force_raw[2]>150||Force_raw[2]<-150)
 				{
 					ChargeFinished = 17.f;
 				}
@@ -2129,11 +2787,15 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 				// 正向开盖力控
 				if (openCover_Flag == 1.f)
 				{
-					double forceCmd = Fz + Force[2];
+					double forceCmd = Fz + Force_raw[2];
 					// 限幅，防止冲击过大
 					if (forceCmd > 40.0) forceCmd = 40.0;
 					if (forceCmd < -40.0) forceCmd = -40.0;
-					Force[2] = forceCmd;
+					Force_raw[2] = forceCmd;
+				}
+				else if(openCover_Flag == 2.f)
+				{
+					Force_raw[2] = Force_raw[2];
 				}
 				// 反向回退力控
 				else if (openCover_Flag == 3.f)
@@ -2141,11 +2803,17 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 					double forceCmd = -Fz;
 					if (forceCmd > 40.0) forceCmd = 40.0;
 					if (forceCmd < -40.0) forceCmd = -40.0;
-					Force[2] = forceCmd;
+					Force_raw[2] = forceCmd;
 				}
-
+				else if (openCover_Flag == 4.f)
+				{
+					Force_raw[2] = 0;
+				}
+				// printf("z轴状态:=%.2f\n",
+				// 	Force_raw[2]);
 				// 执行力控
-				ForceControlfor5U(Force, Kx, Ky, Kz, K, dt, velLast, lenLast, T_init, T_last, T_now, T_next);
+				printf("当前虚拟力=%f ,%f ,%f,%f,%f,%f\n",Force_raw[0],Force_raw[1],Force_raw[2],Force_raw[3],Force_raw[4],Force_raw[5]);
+				ForceControlfor5U(Force_raw, Kx, Ky, Kz, K, dt, velLast, lenLast, T_init, T_last, T_now, T_next);
 
 				pos_init++;
 				if (pos_init > 1000) pos_init = 1000;
@@ -2159,44 +2827,48 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 				// 正向开盖到位检测（速度接近零且移动超过1.5cm）
 				if (openCover_Flag == 1.f)
 				{
-					if (fabs(velLast[2]) < 0.001f && Movedistance > 0.015f)
+					if (fabs(Forcez_real) > 15.f)					
 					{
-						zero_cnt++;
-						if (zero_cnt > 3)
-						{
-							openCover_Flag = 2.f;   // 进入等待力卸载状态
-							zero_cnt = 0;
-						}
+						openCover_Flag = 2.f;   // 进入力卸载状态
+						pose_to_transform(pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], T_coveropen);
 					}
-					else
-						zero_cnt = 0;
 				}
 
 				// 等待力卸载完成
-				if (openCover_Flag == 2.f)
+				else if (openCover_Flag == 2.f)
 				{
-					if (fabs(Force[2]) < 10.0f)
+					if (fabs(Forcez_real) < 10.0f)
 						openCover_Flag = 3.f;   // 开始反向回退
 				}
 
 				// 回退到位检测
-				uint8_t skip_pose = 0;
-				if (openCover_Flag == 3.f)
+				
+				else if (openCover_Flag == 3.f)
 				{
-					// 放宽阈值至2mm，提高稳定性
-					if (Movedistance < 0.002f)
+					// 计算当前位置相对于开盖点的距离
+					double BackdistanceX = T_now[0][3] - T_coveropen[0][3];
+					double BackdistanceY = T_now[1][3] - T_coveropen[1][3];
+					double BackdistanceZ = T_now[2][3] - T_coveropen[2][3];
+					double Backdistance = sqrt(BackdistanceX*BackdistanceX + BackdistanceY*BackdistanceY + BackdistanceZ*BackdistanceZ);
+
+					// 回退29mm，误差0.1mm
+					if (Backdistance > 0.032f)
 					{
+						pose_to_transform(pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], T_coverreturned);
 						task_completed = 1;
 						openCover_Flag = 4.f;   // 标记完成
 						ChargeFinished = 16.f;
-						PoseControl = rotationMatrixToEulerXYZ2(T_init);
 						skip_pose = 1;          // 跳过后续的T_next赋值
 					}
 				}
 
+				if (openCover_Flag == 4.f){
+					PoseControl = rotationMatrixToEulerXYZ2(T_coverreturned);
+				}
 				if (!skip_pose)
 					PoseControl = rotationMatrixToEulerXYZ2(T_next);
 			}
+			
 		}
 		else if(6U == g_CFuncflag)   // 闭盖力控（优化版）
 		{
@@ -2407,7 +3079,7 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 						}
 					}
 				}
-				else if(fabs(Forcereal[2])>70||fabs(Forcereal[3]>20||fabs(Forcereal[4])>20||fabs(Forcereal[5])>20)||fabs(Forcereal[0])>50||fabs(Forcereal[1]>50))//归枪失败
+				else if(fabs(Forcereal[2])>150||fabs(Forcereal[3]>20||fabs(Forcereal[4])>20||fabs(Forcereal[5])>20)||fabs(Forcereal[0])>50||fabs(Forcereal[1]>50))//归枪失败
 				{
 					ChargeFinished = 2.f+10;
 				}
@@ -2434,6 +3106,122 @@ EulerAngles2 ForceControlFunZYX2(double Force[6], double pose[6], int g_CFuncfla
 				printf("8U状态:=%.2f\n",
 					ChargeFinished);
 
+			}
+		}
+		else if(9U == g_CFuncflag)//力控取枪
+		{
+			if (pos_init == 0U)
+			{
+				ChargeFinished = 3.f+10; // 开始拔枪标志位
+				// 进力控时刻，力控函数初始化
+				// 关节角转换齐次变换矩阵
+				pose_to_transform(pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], T_init);
+				pose_to_transform(pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], T_last);
+				pos_init++;
+				// 第一次不进入力控
+				ForceControl_Init();
+				pos_adjust_count = 0.f;
+				vel_clearflag = 0;
+				PoseControl = rotationMatrixToEulerXYZ2(T_now);
+				g_MoveDistance = 0;
+
+				for(int i=0;i<6;i++)
+				Forceinit_9[i]=Force[i];
+			}
+			else
+			{
+				for(int i=0;i<6;i++)
+				{
+					Force[i]=Force[i]-Forceinit_9[i];
+				}
+
+				double Fz = 0;
+				double Fzworld=0;
+				// 添加虚拟力
+				if (g_MoveDistance < 0.03)
+				{
+					Fz = -30.f;
+				}
+				else
+				{
+					Fz = -50.f;
+				}
+
+				if(g_MoveDistance<0.01)
+				{
+					Fzworld=20;
+				}
+
+				Force[2] = Fz;
+			
+
+				for (int i = 3; i < 6; i++)
+				{
+					Force[i] = Force[i] * 50.3f;
+				}
+		
+				// 力控部分  Z轴10Nm虚拟力
+				// ForceControl(Force, K, dt, velLast, lenLast, T_init, T_last, T_now, T_next);
+				ForceControlfor9U(Force, Kx, Ky, Kz, K, dt, velLast, lenLast, T_init, T_last, T_now, T_next,Fzworld);
+
+				pos_init++;
+				if (pos_init > 1000)
+				{
+					pos_init = 1000;
+				}
+
+				// 计算机械臂末端空间位移量 单位为m
+				double MovedistanceX = T_now[0][3] - T_init[0][3];
+				double MovedistanceY = T_now[1][3] - T_init[1][3];
+				double MovedistanceZ = T_now[2][3] - T_init[2][3];
+				double Movedistance = sqrt(MovedistanceX * MovedistanceX + MovedistanceY * MovedistanceY + MovedistanceZ * MovedistanceZ);
+				//movedist_overall=Movedistance;
+				g_MoveDistance = Movedistance;
+				// 拔枪成功判断 若行程大于阈值判断拔枪成功
+				if (Movedistance > 0.05)
+				{
+					ChargeFinished = 4.f+10;
+					if (vel_clearflag == 0)
+					{
+						for (int i = 0; i < 4; i++)
+						{
+							for (int j = 0; j < 4; j++)
+							{
+								T_charged[i][j] = T_now[i][j];
+							}
+						}
+
+						vel_clearflag = 1;
+					}
+				}
+				else if(Movedistance<0.01&&Force[2]>100)
+				{
+					ChargeFinished=5.f+10;
+				}
+				else if(fabs(Force[2])>150||fabs(Force[3]>20||fabs(Force[4])>20||fabs(Force[5])>20)||fabs(Force[0])>50||fabs(Force[1]>50))//归枪失败
+				{
+					ChargeFinished = 5.f+10;
+				}
+
+				// 拔枪中，直接输出力控计算的关节角
+				if (ChargeFinished == 3.f+10)
+				{
+					PoseControl = rotationMatrixToEulerXYZ2(T_next);
+				}
+				// 拔枪成功，直接输入输出的关节角，保持该位姿
+				else if (ChargeFinished == 4.f+10)
+				{
+					PoseControl = rotationMatrixToEulerXYZ2(T_charged);
+				}
+				// 拔枪失败
+				else if(ChargeFinished==5.f+10)
+				{
+					PoseControl = rotationMatrixToEulerXYZ2(T_now);
+				}
+				else{}
+
+				printf("9U状态:=%.2f\n",
+					ChargeFinished);
 			}
 		}
 		else

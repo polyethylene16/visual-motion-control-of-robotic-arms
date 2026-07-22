@@ -74,3 +74,22 @@ HK_cam/output_*
 
 # 备份目录
 -home-nvidia-data-hd-HD/
+
+# 许可证/密钥文件
+license.key
+
+# 日志文件
+Log/
+*.csv
+KEBA/actuator/log*.txt
+KEBA/log.txt
+eth0
+eth1
+192.168.10.167
+
+# 大文件（模型/包）
+*.pt
+*.whl
+
+# Claude Code 内部文件
+.codex/

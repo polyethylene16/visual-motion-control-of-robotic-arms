@@ -48,8 +48,12 @@ from robovision.io.pose_file import load_pose_file, save_pose_file
 from robovision.visualization.aruco_overlay import draw_aruco_result_for_display, DISPLAY_MAX_WIDTH, DISPLAY_MAX_HEIGHT
 from third_party.robot_driver.robot_driver_interface import CartesianPose
 
+from KEBA.actuator.cover_action_main import CoverActionFlow
+from Intergration.stereo_camera_calib.yrq.pose_estimation.cover_pose_estimator import CoverPoseEstimator
+from Intergration.FTServo_Linux_main.examples.sms_sts_driver import SMSSTSController
+from gripper import GripperController
 try:
-    from magnet_interface import magnet_control, magnet_close
+    from scripts.magnet_interface import magnet_control, magnet_close
 except ImportError:
     def magnet_control(enabled):
         logger.warning("magnet_interface 不可用，跳过磁吸%s", "吸合" if enabled else "断开")
@@ -65,10 +69,10 @@ cv2.setNumThreads(1)
 cv2.setUseOptimized(True)
 
 DEFAULT_MAX_TRANS_MM = 370.0
-DEFAULT_MAX_ROT_DEG = 35.0
-DEFAULT_SPEED = 4
+DEFAULT_MAX_ROT_DEG = 45.0
+DEFAULT_SPEED = 6
 MOVE_TIMEOUT = 30.0
-INSERT_TOOL_ID = 2
+INSERT_TOOL_ID = 0
 BASE_TOOL_ID = 0
 
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
@@ -189,9 +193,9 @@ def parse_args(argv=None):
                         help='参考插枪 ArUco 位姿文件')
     parser.add_argument('--aruco-ref-takegun', type=str, default='data/aruco/aruco_pose_ref_takegun.txt',
                         help='参考取枪 ArUco 位姿文件')
-    parser.add_argument('--target-marker', type=int, default=2,
+    parser.add_argument('--target-marker', type=int, default=0,
                         help='ArUco Marker ID（插枪，默认 2）')
-    parser.add_argument('--takegun-marker', type=int, default=0,
+    parser.add_argument('--takegun-marker', type=int, default=1,
                         help='取枪 ArUco Marker ID（默认 0）')
     parser.add_argument('--robot-ip', type=str, default=None,
                         help='机械臂 IP（覆盖 config/robot.yaml）')
@@ -206,9 +210,9 @@ def parse_args(argv=None):
                         help=f'最大允许旋转 deg（默认 {DEFAULT_MAX_ROT_DEG}）')
     parser.add_argument('--speed', type=int, default=DEFAULT_SPEED,
                         help=f'运动速度 %%（默认 {DEFAULT_SPEED}）')
-    parser.add_argument('--insert-cm-insert', type=float, default=9.5,
+    parser.add_argument('--insert-cm-insert', type=float, default=12,
                         help='按 i 时沿 2 号工具坐标系 z 轴前进距离（插枪，cm）')
-    parser.add_argument('--insert-cm-take', type=float, default=35.2,
+    parser.add_argument('--insert-cm-take', type=float, default=30.5,
                         help='按 i 时沿 2 号工具坐标系 z 轴前进距离（取枪，cm）')
     parser.add_argument('--out-mm', type=float, default=35,
                         help='按 i 时沿 2 号工具坐标系 z 轴前进距离（取枪，cm）')
@@ -373,6 +377,9 @@ def main():
     det_thread = threading.Thread(target=_detection_loop, daemon=True)
     det_thread.start()
     logger.info("就绪。r=设参考  m=视觉回基准位  b=回r点位  i=普通插入  f=力控插枪  o=力控拔枪  q=退出  v=磁吸  1=取枪后拔出 (检测线程已启动)")
+
+    # 双目相机及检测模型初始化
+    cover_pose_estimator = CoverPoseEstimator()
 
     try:
         while True:
@@ -744,17 +751,24 @@ def main():
                 )
                 moving = False
             elif key == ord('v'):
-                # 切换磁吸状态（吸合 ↔ 断开）
-                magnet_state = not magnet_state
-                logger.info("尝试%s磁吸装置...", "吸合" if magnet_state else "断开")
-                # 调用磁吸控制函数
-                success = magnet_control(magnet_state)
-                if success:
-                    logger.info("磁吸装置%s成功", "吸合" if magnet_state else "断开")
-                else:
-                    logger.error("磁吸装置%s失败", "吸合" if magnet_state else "断开")
-                    # 失败时恢复状态标识（避免状态不一致）
-                    magnet_state = not magnet_state
+                # # 切换磁吸状态（吸合 ↔ 断开）
+                # magnet_state = not magnet_state
+                # logger.info("尝试%s磁吸装置...", "吸合" if magnet_state else "断开")
+                # # 调用磁吸控制函数
+                # success = magnet_control(magnet_state)
+                # if success:
+                #     logger.info("磁吸装置%s成功", "吸合" if magnet_state else "断开")
+                # else:
+                #     logger.error("磁吸装置%s失败", "吸合" if magnet_state else "断开")
+                #     # 失败时恢复状态标识（避免状态不一致）
+                #     magnet_state = not magnet_state
+
+                # magnet_close()
+                gripper = GripperController(port='/dev/ttysWK3', baudrate=115200, device_id=4)
+                # 关夹爪
+                if gripper.connect():
+                    gripper.set_position(500)
+               
 
             elif key == ord('1'):
                 # 取枪后拔出
@@ -771,7 +785,8 @@ def main():
                     logger.warning("无法读取当前 2 号工具坐标系 TCP")
                     continue
 
-                insert_pose = offset_pose_along_tool_axis(current_tool_pose, float(-insert_mm_take), axis='z') # 注意符号
+                # insert_pose = offset_pose_along_tool_axis(current_tool_pose, float(-insert_mm_take), axis='z') # 注意符号
+                insert_pose = offset_pose_along_tool_axis(current_tool_pose, float(30), axis='z') # 注意符号
                 safe, reason = check_oneshot_safety(abs(insert_mm_take), 0.0, args.max_trans, args.max_rot)
                 if not safe:
                     logger.warning(reason)
@@ -837,68 +852,134 @@ def main():
                     logger.warning("运动中，请等待完成")
                     continue
                 
-                first_pose = [305.510,-467.418,214.217,162.5176,-66.2000,-80.3214]
+                # first_pose = [305.510,-467.418,214.217,162.5176,-66.2000,-80.3214]
+                # first_pose = get_cover_pose()
+                cover_3D_pose = cover_pose_estimator.pose_estimation()
+
+                z_offset = [cover_3D_pose[0][0]-7, cover_3D_pose[1][0]+160, cover_3D_pose[2][0]-450, 0, 0, 0]
+                z_offset_matrix = pose_to_matrix(z_offset)
+                
+                current_tool_pose = get_tcp_pose_in_tool_mm(
+                    robot, robot_cfg, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)")
+                if current_tool_pose is None:
+                    logger.warning("无法读取当前 2 号工具坐标系 TCP")
+                    continue
+                cur_tcp_matrix = pose_to_matrix(current_tool_pose)
+                target_matrix = cur_tcp_matrix @ z_offset_matrix
+                target_pose = matrix_to_pose(target_matrix)
+                target_pose[3] = 121.44
+                target_pose[4] = 65.18
+                target_pose[5] = 69.24
+
+                logger.info("  目标 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                            *target_pose)
+
+                if args.no_robot:
+                    logger.info(f"[DRY RUN] 不执行粗定位运动")
+                else:
+                    if not ensure_tool_id(robot, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)"):
+                        continue
+                    moving = True
+                    ok = execute_move(robot, target_pose, timeout=args.move_timeout)
+                    moving = False
+
+                    try:
+                        tcp_after_first_moved = get_robot_tcp_pose_mm(robot, robot_cfg)
+                    except Exception:
+                        tcp_after_first_moved = None
+
+                    if tcp_after_first_moved is not None:
+                        logger.info(f"运动到粗定位后坐标系 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                                    *tcp_after_first_moved)
+
+                    ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(法兰)")
+
+                # hq
+                # flow = CoverActionFlow()
+                # flow.run_open_cover(first_pose)
+                # flow.run_screw_cover()
+                
+
                 # first_pose = [-403.7447430954047, -16.869922040947117, 31.830182937853067, -102.25921115206256, 49.67026756967543, 52.61107046443207]
 
-                if args.no_robot:
-                    logger.info("[DRY RUN] 不执行回 插枪 点位运动")
-                else:
-                    moving = True
-                    ok = execute_move(robot, first_pose)
-                    moving = False
-                    if ok:
-                        new_tcp = get_robot_tcp_pose_mm(robot, robot_cfg)
-                        if new_tcp is not None:
-                            logger.info("  回插枪点位后实际 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
-                                        *new_tcp)
+                # if args.no_robot:
+                #     logger.info("[DRY RUN] 不执行回 插枪 点位运动")
+                # else:
+                #     moving = True
+                #     ok = execute_move(robot, first_pose)
+                #     moving = False
+                #     if ok:
+                #         new_tcp = get_robot_tcp_pose_mm(robot, robot_cfg)
+                #         if new_tcp is not None:
+                #             logger.info("  回插枪点位后实际 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                #                         *new_tcp)
+
+            # 关盖
+            elif key == ord('p'):
+                flow = CoverActionFlow()
+                # time.sleep(3)
+                flow.run_back_and_reset(final_pose)
+                flow.motor.disconnect()
+                flow.arm.close()
+                
 
             elif key == ord('4'):
-                # 归枪初始位置
-                if moving:
-                    logger.warning("运动中，请等待完成")
-                    continue
-                
-                first_pose = return_gun_pose
-
-                if args.no_robot:
-                    logger.info("[DRY RUN] 不执行回 插枪 点位运动")
-                else:
-                    moving = True
-                    ok = execute_move(robot, first_pose)
-                    moving = False
-                    if ok:
-                        new_tcp = get_robot_tcp_pose_mm(robot, robot_cfg)
-                        if new_tcp is not None:
-                            logger.info("  回插枪点位后实际 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
-                                        *new_tcp)
+                robot.set_speed(20)
+                robot.move_joint(CartesianPose(-24.05572463959222, 74.76416866313491, -17.7508079374602, 287.78140023759113, 204.6558093741239, -239.7471880762758))
+                robot.set_speed(6)
                             
             elif key == ord('5'):
-                # 归枪点后插入
                 if moving:
                     logger.warning("运动中，请等待完成")
                     continue
                 if not robot_connected:
-                    logger.warning("机械臂未连接，无法读取当前 2 号工具坐标系 TCP")
+                    logger.warning("机械臂未连接，无法读取当前工具坐标系 TCP")
                     continue
 
-                return_gun_cur_pose = get_tcp_pose_in_tool_mm(
-                        robot, robot_cfg, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)")
-
-                insert_pose = offset_pose_along_tool_axis(return_gun_cur_pose, float(insert_mm_take - 50), axis='z')
-                safe, reason = check_oneshot_safety(abs(insert_mm_take), 0.0, args.max_trans, args.max_rot)
-                if not safe:
-                    logger.warning(reason)
+                current_tool_pose = get_tcp_pose_in_tool_mm(
+                    robot, robot_cfg, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)")
+                if current_tool_pose is None:
+                    logger.warning("无法读取当前工具坐标系 TCP")
                     continue
+                
+                offset_pose = [100, -50, 0, 0, 0, 0]
+                offset_matrix = pose_to_matrix(offset_pose)
+                current_tool_matrix = pose_to_matrix(current_tool_pose)
+                target_matrix = current_tool_matrix @ offset_matrix
+                target_pose = matrix_to_pose(target_matrix)
 
-                logger.info(f"取枪拔出动作(坐标系2): 基于当前实时 TCP，沿工具 z 轴前进 %.2f cm (%.2f mm)",
-                            insert_mm_take, insert_mm_take)
-                logger.info("  坐标系2当前 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
-                            *return_gun_cur_pose)
-                logger.info("  坐标系2目标 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
-                            *insert_pose)
+                logger.info("  当前 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                            *current_tool_pose)
+                logger.info("  目标 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                            *target_pose)
 
                 if args.no_robot:
-                    logger.info(f"[DRY RUN] 不执行取枪拔出运动")
+                    logger.info("[DRY RUN] 不执行插入运动")
+                else:
+                    if not ensure_tool_id(robot, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)"):
+                        continue
+                    moving = True
+                    ok = execute_move(robot, target_pose, timeout=args.move_timeout)
+                    moving = False
+
+                    try:
+                        tcp_after_insert = get_robot_tcp_pose_mm(robot, robot_cfg)
+                    except Exception:
+                        tcp_after_insert = None
+
+                    if tcp_after_insert is not None:
+                        logger.info("  插入后坐标系2 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                                    *tcp_after_insert)
+
+                    ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(法兰)")
+                
+                # 或却当前位姿,并进行insert
+                current_tool_pose = get_tcp_pose_in_tool_mm(
+                    robot, robot_cfg, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)")
+                
+                insert_pose = offset_pose_along_tool_axis(current_tool_pose, float(insert_mm_insert), axis='z')
+                if args.no_robot:
+                    logger.info("[DRY RUN] 不执行插入运动")
                 else:
                     if not ensure_tool_id(robot, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)"):
                         continue
@@ -912,10 +993,39 @@ def main():
                         tcp_after_insert = None
 
                     if tcp_after_insert is not None:
-                        logger.info(f"拔出后坐标系2 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                        logger.info("  插入后坐标系2 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
                                     *tcp_after_insert)
 
                     ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(法兰)")
+
+                time.sleep(5)
+
+                # 归枪
+                current_tool_pose = get_tcp_pose_in_tool_mm(
+                    robot, robot_cfg, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)")
+                
+                insert_pose = offset_pose_along_tool_axis(current_tool_pose, float(-70), axis='z')
+
+                ok = execute_move(robot, insert_pose, timeout=args.move_timeout)
+
+                # robot.move_joint(CartesianPose(-6.139788951563138, 95.39805336796913, -48.70189518818633, 289.30327429728663, 132.20186789097173, -261.4024374364474))
+                # time.sleep(1)
+                # robot.move_joint(CartesianPose(10.776766274071678, 76.86536236628511, -34.73382649940433, 299.0723028793295, 147.9805224973573, -253.3752195785862))
+
+                # gripper = GripperController(port='/dev/ttysWK3', baudrate=115200, device_id=4)
+                # # 开夹爪到最大
+                # if gripper.connect():
+                #     gripper.set_position(0)
+                
+                # time.sleep(5)
+
+                # robot.move_joint(CartesianPose(-6.139788951563138, 95.39805336796913, -48.70189518818633, 289.30327429728663, 132.20186789097173, -261.4024374364474))
+                
+
+
+                # 回到关小盖的初始位置
+
+
             elif key == ord('0'):
                 # 取枪后拔出
                 if moving:
@@ -932,6 +1042,7 @@ def main():
                     continue
 
                 insert_pose = offset_pose_along_tool_axis(current_tool_pose, float(-out_mm), axis='z') # 注意符号
+                # insert_pose = offset_pose_along_tool_axis(current_tool_pose, float(-100), axis='z')
                 safe, reason = check_oneshot_safety(abs(out_mm), 0.0, args.max_trans, args.max_rot)
                 if not safe:
                     logger.warning(reason)
@@ -968,6 +1079,67 @@ def main():
                 robot.arm_move_joint([6.938, -67.507, 83.516, 140.491, 86.041, -90.24])
             elif key == ord('7'):
                 robot.arm_move_joint([6.364, -77.978, 58.77, 126.224, 86.605, -90.345])
+
+            elif key == ord('8'): # 8按下舵机
+                arm_controller = SMSSTSController("/dev/ttysWK1")
+                arm_controller.connect()
+                arm_controller.press_trigger()
+                time.sleep(2) 
+                arm_controller.disconnect()
+                
+
+            elif key == ord('9'): # 9松开舵机
+                arm_controller = SMSSTSController("/dev/ttysWK1")
+                arm_controller.connect()
+                arm_controller.reset_position()
+                time.sleep(2) 
+                arm_controller.disconnect()
+            
+            elif key == ord('u'):
+                if moving:
+                    logger.warning("运动中，请等待完成")
+                    continue
+                if not robot_connected:
+                    logger.warning("机械臂未连接，无法读取当前工具坐标系 TCP")
+                    continue
+
+                current_tool_pose = get_tcp_pose_in_tool_mm(
+                    robot, robot_cfg, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)")
+                if current_tool_pose is None:
+                    logger.warning("无法读取当前工具坐标系 TCP")
+                    continue
+                
+                lift_pose = [0, 0, 0, 0, -1, 0]
+                lift_matrix = pose_to_matrix(lift_pose)
+                current_tool_matrix = pose_to_matrix(current_tool_pose)
+                lifted_matrix = current_tool_matrix @ lift_matrix
+                lifted_pose = matrix_to_pose(lifted_matrix)
+
+                logger.info("  当前 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                            *current_tool_pose)
+                logger.info("  目标 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                            *lifted_pose)
+
+                if args.no_robot:
+                    logger.info(f"[DRY RUN] 不执行拔枪前抬升运动")
+                else:
+                    if not ensure_tool_id(robot, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(插入工具)"):
+                        continue
+                    moving = True
+                    ok = execute_move(robot, lifted_pose, timeout=args.move_timeout)
+                    moving = False
+
+                    try:
+                        tcp_after_lifted = get_robot_tcp_pose_mm(robot, robot_cfg)
+                    except Exception:
+                        tcp_after_lifted = None
+
+                    if tcp_after_lifted is not None:
+                        logger.info(f"抬升后坐标系 TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                                    *tcp_after_lifted)
+
+                    ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(法兰)")
+            
 
     finally:
         stop_event.set()

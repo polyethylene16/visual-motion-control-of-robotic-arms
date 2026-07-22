@@ -68,10 +68,25 @@ def _scale_aruco_result(aruco_result: dict, scale_x: float, scale_y: float) -> d
     return scaled
 
 
+def _scale_ellipse_result(ellipse_result: dict, scale_x: float, scale_y: float) -> dict:
+    ellipse_scaled = {}
+    xy_scale = np.array([scale_x, scale_y], dtype=np.float64)
+    for key in ellipse_result.keys():
+        if key in ("raw_corners", "filtered_corners"):
+            if ellipse_result[key] is not None:
+                ellipse_scaled[key] = np.asarray(ellipse_result[key].squeeze(), dtype=np.float64) * xy_scale
+        elif key in ("rectangle"):
+            ellipse_scaled[key] = np.asarray(ellipse_result[key], dtype=np.float64) * xy_scale
+        else:
+            ellipse_scaled[key] = ellipse_result[key]
+    return ellipse_scaled
+
+
 def draw_aruco_result_for_display(
     frame: np.ndarray,
     aruco_result: dict,
     intrinsics: CameraIntrinsics,
+    ellipse_data: dict = None,
     robot_pose: Optional[tuple] = None,
     use_kalman: bool = True,
     robot_connected: bool = False,
@@ -98,11 +113,16 @@ def draw_aruco_result_for_display(
 
     display_intrinsics = _scale_intrinsics(intrinsics, scale, scale, disp_w, disp_h)
     display_result = _scale_aruco_result(aruco_result, scale, scale)
+    if ellipse_data:
+        display_ellipse = _scale_ellipse_result(ellipse_data, scale, scale)
+    else:
+        display_ellipse = None
 
     return draw_aruco_result(
         display_frame,
         display_result,
         display_intrinsics,
+        display_ellipse,
         robot_pose=robot_pose,
         use_kalman=use_kalman,
         robot_connected=robot_connected,
@@ -115,6 +135,7 @@ def draw_aruco_result(
     frame: np.ndarray,
     aruco_result: dict,
     intrinsics: CameraIntrinsics,
+    ellipse_data: dict = None,
     robot_pose: Optional[tuple] = None,
     use_kalman: bool = True,
     robot_connected: bool = False,
@@ -128,6 +149,7 @@ def draw_aruco_result(
         frame: 原始 BGR 图像
         aruco_result: ArucoDetector.detect() 的返回值
         intrinsics: 相机内参（用于绘制坐标轴）
+        ellipse_data: 轮廓检测结果，含 rectangle/filtered_corners 等
         robot_pose: (x, y, z, rx, ry, rz) 机械臂 TCP 位姿，None 表示未连接
         use_kalman: 是否启用卡尔曼滤波（用于状态显示）
         robot_connected: 机械臂是否已连接
@@ -146,6 +168,17 @@ def draw_aruco_result(
         vis = frame.copy()
     h, w = vis.shape[:2]
     info_y = 40
+
+    # --- 绘制 Contour / YOLO 检测结果: 矩形框 + 椭圆采样点 ---
+    if ellipse_data:
+        rect = ellipse_data.get('rectangle')
+        if rect is not None:
+            cv2.rectangle(vis, rect[0].astype(int), rect[1].astype(int),
+                          (255, 0, 0), LINE_THICKNESS)
+        corners = ellipse_data.get('filtered_corners')
+        if corners is not None:
+            for (u, v) in corners.astype(int):
+                cv2.circle(vis, (u, v), 1, (255, 0, 0), -1)
 
     for marker_id, data in aruco_result.items():
         corners = data['filtered_corners'].astype(int)

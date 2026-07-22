@@ -47,8 +47,14 @@ class RobotController:
             self.lib.ForceControl_OpenCover.argtypes = []
             self.lib.ForceControl_OpenCover.restype = ctypes.c_int
 
+            self.lib.ForceControl_CloseCover.argtypes = []
+            self.lib.ForceControl_CloseCover.restype = ctypes.c_int
+
             self.lib.return_the_gun.argtypes = []
             self.lib.return_the_gun.restype = ctypes.c_int
+
+            self.lib.get_the_gun.argtypes = []
+            self.lib.get_the_gun.restype = ctypes.c_int
 
             self.lib.ForceControl_Poseadjust.argtypes = []
             self.lib.ForceControl_Poseadjust.restype = ctypes.c_int
@@ -109,8 +115,14 @@ class RobotController:
     def run_ForceControl_OpenCover(self):
         return self._call("ForceControl_OpenCover", "运行 ForceControl_OpenCover...")
 
+    def run_ForceControl_CloseCover(self):
+        return self._call("ForceControl_CloseCover", "运行 ForceControl_CloseCover...")
+
     def run_ForceControl_return_the_gun(self):
         return self._call("return_the_gun", "运行 ForceControl_return_the_gun...")
+    
+    def run_ForceControl_get_the_gun(self):
+        return self._call("get_the_gun", "运行 ForceControl_get_the_gun...")
 
     def get_forcecontrol_state(self):
         if not self.lib or not hasattr(self.lib, "GetForcecontrolState"):

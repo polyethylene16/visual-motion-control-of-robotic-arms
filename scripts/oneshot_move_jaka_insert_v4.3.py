@@ -64,6 +64,46 @@ from Intergration.FTServo_Linux_main.examples.sms_sts_driver import SMSSTSContro
 from third_party.force_control_crp import RobotController, BridgeCRobotAdapter
 
 
+import socket
+import os
+import json
+import threading
+import time
+import sys
+import pyautogui
+
+SOCK = "/tmp/auto_gun.sock"
+# ── 业务函数（你的 trigger_control） ──────────
+trigger_count = 0
+def trigger_control(auto_gun: int):
+    """收到 auto_gun 信号后的业务处理"""
+    global trigger_count
+    trigger_count += 1
+    print(f"\n[trigger_control] auto_insert_gun={auto_gun} (第{trigger_count}次)")
+    pyautogui.hotkey('0')
+# ── 后台：UDS 监听线程（daemon） ─────────────
+def _socket_server():
+    if os.path.exists(SOCK):
+        os.unlink(SOCK)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(SOCK)
+    srv.listen(1)
+    print(f"[UDS] 监听 {SOCK}")
+    while True:
+        conn, _ = srv.accept()
+        with conn:
+            data = conn.recv(4096)
+            if data:
+                for line in data.decode().split("\n"):
+                    if line.strip():
+                        payload = json.loads(line)
+                        # print(f"收到鱼眼信号")
+                        # print(f"gun_pause:{payload}")
+                        trigger_control(payload.get("auto_insert_gun", 0))
+
+
+
+
 
 # --- 本地辅助 (替代 robovision.robot.tool_coord，适配 CRP 驱动) ---
 def check_oneshot_safety(trans_mm, rot_deg, max_trans, max_rot):
@@ -91,7 +131,7 @@ cv2.setUseOptimized(True)
 
 DEFAULT_MAX_TRANS_MM = 420.0   # 一次性运动允许的最大平移 (mm)
 DEFAULT_MAX_ROT_DEG = 50.0     # 一次性运动允许的最大旋转 (deg)
-DEFAULT_SPEED = 30              # 默认运动速度 (%)
+DEFAULT_SPEED = 100            # 默认运动速度 (%)
 MOVE_TIMEOUT = 30.0            # 运动超时 (s)
 INSERT_TOOL_ID = 0             # 工具坐标系 ID (0 = 法兰，用于沿工具轴执行插入/拔出)
 BASE_TOOL_ID = 0               # 参考点保存时使用的法兰坐标系 ID
@@ -176,7 +216,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description='一次性到位 + 工具坐标系插入')
     parser.add_argument('--camera', type=str, default=None,
                         help='cameras.yaml 中的相机名称')
-    parser.add_argument('--hand-eye', type=str, default='/home/nvidia/Downloads/HD/HD_0323/data/handeye_eye_in_hand/hand_eye_result.txt',
+    parser.add_argument('--hand-eye', type=str, default='/home/nvidia/Downloads/HD/HD_0701/data/handeye_eye_in_hand/hand_eye_result_mono.txt',
                         help='手眼标定结果文件（4x4 矩阵）')
     parser.add_argument('--aruco-ref', type=str, default='data/aruco/aruco_pose_ref.txt',
                         help='参考插枪 ArUco 位姿文件')
@@ -232,6 +272,7 @@ def main():
     if args.debug:
         logging.getLogger().setLevel(logging.DEBUG)
 
+    threading.Thread(target=_socket_server, daemon=True, name="uds-server").start()
 
 
     # 运动距离：命令行单位为 cm，内部统一为 mm
@@ -242,7 +283,15 @@ def main():
     takegun_offset = None  # 取枪对准后保存的相对位移 (后续由文件加载或运行时计算)
 
     charging_offset = None
-    
+
+    # 大盖是否打开标志位
+    outer_cover_is_opened = False
+
+    # 是否归枪标志位
+    already_return_gun = False
+
+    # 是否夹完小盖标志位
+    already_take_inner_cover = False
 
     # 加载全局配置
     cfg = get_config()
@@ -303,7 +352,7 @@ def main():
     flow = CoverActionFlow.__new__(CoverActionFlow)
     flow._connected = False
     flow.gripper = GripperController(port='/dev/ttysWK3', baudrate=115200, slave_id=4)
-    with open("/home/nvidia/Downloads/HD/HD_0323/scripts/poses_config.json", "r", encoding="utf-8") as f:
+    with open("/home/nvidia/Downloads/HD/HD_0701/scripts/poses_config.json", "r", encoding="utf-8") as f:
         flow.CFG = json.load(f)
 
     robot = None
@@ -316,8 +365,8 @@ def main():
         bridge_robot = BridgeCRobotAdapter(ip=crp_ip, so_path=crp_so_path)
         robot_connected = bridge_robot.connect()
         if robot_connected:
-            robot = bridge_robot
             flow.arm = bridge_robot
+            robot = bridge_robot
             flow.gripper.connect()
             flow._connected = True
             robot.set_speed(args.speed)
@@ -412,7 +461,7 @@ def main():
     try:
         first_move = 0 # 随动标志位
         while True:
-            with open('/home/nvidia/Downloads/HD/HD_0323/Intergration/stereo_camera_calib/yrq/first_move.json', 'r', encoding='utf-8') as f:
+            with open('/home/nvidia/Downloads/HD/HD_0701/Intergration/stereo_camera_calib/yrq/first_move.json', 'r', encoding='utf-8') as f:
                 fcntl.flock(f, fcntl.LOCK_SH)
                 first_move = json.load(f)
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -425,7 +474,6 @@ def main():
 
             with det_lock:
                 aruco_result = latest_det
-            
             # 检测当前有效的 marker (优先插枪，其次取枪)
             current_marker_id = None
             current_marker_type = None
@@ -560,10 +608,12 @@ def main():
 
             if first_move == 1:
                 # TODO:机械臂随动至设定好的位置
-                robot.move_linear(CartesianPose(355.697, -335.04, 182.446, 103.439, -25.092, 37.714))
+                # robot.move_linear(CartesianPose(355.697, -335.04, 182.446, 103.439, -25.092, 37.714))
+                # 双目开盖初始位置
+                robot.move_joint([112.196, 99.884, -56.131, 128.446, -5.912, -17.849], speed=40)
 
                 first_move = 0
-                with open('/home/nvidia/Downloads/HD/HD_0323/Intergration/stereo_camera_calib/yrq/first_move.json', 'w', encoding='utf-8') as f:
+                with open('/home/nvidia/Downloads/HD/HD_0701/Intergration/stereo_camera_calib/yrq/first_move.json', 'w', encoding='utf-8') as f:
                     fcntl.flock(f, fcntl.LOCK_EX)
                     json.dump(0, f)
                     f.flush()
@@ -632,7 +682,7 @@ def main():
                     logger.info("[DRY RUN] Skip %s baseline move", current_marker_type)
                 else:
                     moving = True
-                    robot.set_speed(80)
+                    # robot.set_speed(40)
                     ok = execute_move(robot, final_pose, timeout=args.move_timeout)
                     moving = False
                     if ok:
@@ -651,47 +701,107 @@ def main():
                                 logger.info("  ref axes: dX=%.2f dY=%.2f dZ=%.2f mm", *ref_xyz)
                             logger.info("  Actual TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
                                         *new_tcp)
-                    if current_marker_type == "插枪":
+                    if (current_marker_type == "插枪") and (already_return_gun == False):
                         current_tcp = robot.get_tcp_pose()
                         # target_pose = apply_relative_pose(current_tcp, charging_offset)
                         current_matrix = pose_to_matrix(current_tcp)
-                        offset_pose = [92.854, -244.705, -43.728, -3.743, -2.832, -1.42]
+                        offset_pose = [6.699, -222.26, -41.071, -6.271, 2.87, -1.234]
                         offset_matrix = pose_to_matrix(offset_pose)
                         target_matrix = current_matrix @ offset_matrix
                         target_pose = matrix_to_pose(target_matrix)
                         
-                        with open('/home/nvidia/Downloads/HD/HD_0323/scripts/poses_config.json', 'r', encoding='utf-8') as f:
+                        with open('/home/nvidia/Downloads/HD/HD_0701/scripts/poses_config.json', 'r', encoding='utf-8') as f:
                             data = json.load(f)
                             data["INSERT_BEFORE_TEMPLATE"] = target_pose
 
-                        with open('/home/nvidia/Downloads/HD/HD_0323/scripts/poses_config.json', 'w', encoding='utf-8') as f:
+                        with open('/home/nvidia/Downloads/HD/HD_0701/scripts/poses_config.json', 'w', encoding='utf-8') as f:
                             json.dump(data, f, ensure_ascii=False, indent=4)
                         
                         flow.update_CFG()
               
 
             elif key == ord('e'):
-                # 力控控制类
-                # force_controller = RobotController()
-
-                # # 加载库
-                # if not force_controller.load():
-                #     sys.exit(1)
-                # old_cwd = os.getcwd()
-                # os.chdir(_BIN_DIR)
-                # cmd = "sudo ./scripts/simple_test eth2"
-                # os.system(cmd)
                 
-                force_ctrl.run_power_on_ppmode()
+                # force_ctrl.run_power_on_ppmode()
                 force_ctrl.run_forcecontrol_charge_in()
+                # force_ctrl.run_ForceControl_return_the_gun()
 
+                #force_ctrl.run_ForceControl_OpenCover()
                 # force_controller.stop_state_monitor()
 
             elif key == ord('d'):
-                force_ctrl.run_forcecontrol_pose_adjust()
+                # force_ctrl.run_power_on_ppmode()
+                # force_ctrl.run_forcecontrol_pose_adjust()
+                force_ctrl.run_ForceControl_OpenCover()
 
             elif key == ord('s'):
+                # 舵机按下
+                arm_controller = SMSSTSController("/dev/ttysWK1")
+                arm_controller.connect()
+                arm_controller.press_trigger()
+                arm_controller.disconnect()
+
+                # force_ctrl.run_power_on_ppmode()
+                # 力控拔出
                 force_ctrl.run_forcecontrol_charge_out()
+
+                # 沿法兰z退3cm
+                if moving:
+                    logger.warning("Motion in progress, please wait")
+                    continue
+                if not robot_connected:
+                    logger.warning("Robot not connected, cannot read tool TCP")
+                    continue
+                    
+                robot.set_speed(100)
+                current_tool_pose = get_tcp_pose_in_tool_mm(
+                    robot, robot_cfg, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(insert)")
+                if current_tool_pose is None:
+                    logger.warning("Failed to read tool %d TCP", INSERT_TOOL_ID)
+                    continue
+
+                retract_offset_mm = -60
+
+                insert_pose = offset_pose_along_tool_axis(current_tool_pose, float(retract_offset_mm), axis='z')
+                safe, reason = check_oneshot_safety(abs(retract_offset_mm), 0.0, args.max_trans, args.max_rot)
+                if not safe:
+                    logger.warning(reason)
+                    continue
+
+                logger.info("Take gun: retract %.2f mm (%.1f mm) along tool Z-axis",
+                            retract_offset_mm, retract_offset_mm)
+                logger.info("  Current TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                            *current_tool_pose)
+                logger.info("  Target TCP:  X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                            *insert_pose)
+
+                if args.no_robot:
+                    logger.info("[DRY RUN] Skip take-gun retract")
+                else:
+                    if not ensure_tool_id(robot, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(insert)"):
+                        continue
+                    moving = True
+                    # ok = execute_move(robot, insert_pose, timeout=args.move_timeout)
+                    moving = False
+
+                    try:
+                        tcp_after_insert = get_robot_tcp_pose_mm(robot, robot_cfg)
+                    except Exception:
+                        tcp_after_insert = None
+
+                    if tcp_after_insert is not None:
+                        logger.info("  After retract TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                                    *tcp_after_insert)
+
+                    ensure_tool_id(robot, BASE_TOOL_ID, label=f"tool {BASE_TOOL_ID}(flange)")
+                
+                robot.set_speed(DEFAULT_SPEED)
+
+                # 舵机抬起
+                arm_controller.connect()
+                arm_controller.reset_position()
+                arm_controller.disconnect()
+         
 
             elif key == ord('i'):
                 # 沿工具坐标系 z 轴前进 (插入) | Move along tool Z-axis (insert)
@@ -818,46 +928,74 @@ def main():
                 robot.move_linear(CartesianPose(697.509, -202.016, 184.404, 105.993, -26.083, 27.85))
             
             elif key == ord('1'):
-                # robot.move_linear(CartesianPose(*[357.099, 168.745, 197.292, 106.922, 18.805, 94.955]))
-                robot.move_joint([2.076, 91.366, -66.574, 139.196, -2.616, -18.842], speed=25)
+                # 双目开盖初始位置
+                robot.move_joint([112.196, 99.884, -56.131, 128.446, -5.912, -17.849], speed=40)
             
             elif key == ord('z'):
                 robot.move_joint([85.793, 91.365, -66.574, 139.191, -2.617, -18.839], speed=25)
 
             elif key == ord('3'):
+                # key = 1
+                robot.move_joint([112.196, 99.884, -56.131, 128.446, -5.912, -17.849], speed=30)
+
+                flow.gripper.set_position(52)
                 # 插座盖 3D 位姿估计 → 粗定位运动 (CoverPoseEstimator)
                 if moving:
                     logger.warning("Motion in progress, please wait")
                     continue
+                
+                cover_is_open = cover_pose_estimator.pose_estimation_yolo()
+                print(f"============={cover_is_open}==============")
+                if cover_is_open is not None:
+                    outer_cover_is_opened = cover_is_open
+                    print(f"outer_cover_is_opened: {outer_cover_is_opened}")
 
-                cover_3D_pose = cover_pose_estimator.pose_estimation()
-                if cover_3D_pose is not None:
-                    logger.info("Cover 3D pose: %s", cover_3D_pose)
-                    cover_3D_matrix = pose_to_matrix(cover_3D_pose)
+                    cover_3D_pose = cover_pose_estimator.pose_estimation()
+                    if cover_3D_pose is not None:
+                        logger.info("Cover 3D pose: %s", cover_3D_pose)
+                        cover_3D_matrix = pose_to_matrix(cover_3D_pose)
 
-                    current_tool_pose = get_tcp_pose_in_tool_mm(
-                        robot, robot_cfg, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(insert)")
-                    if current_tool_pose is None:
-                        logger.warning("Failed to read tool %d TCP", INSERT_TOOL_ID)
-                        continue
-                    cur_tcp_matrix = pose_to_matrix(current_tool_pose)
+                        current_tool_pose = get_tcp_pose_in_tool_mm(
+                            robot, robot_cfg, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(insert)")
+                        if current_tool_pose is None:
+                            logger.warning("Failed to read tool %d TCP", INSERT_TOOL_ID)
+                            continue
+                        cur_tcp_matrix = pose_to_matrix(current_tool_pose)
+                        # 汉
+                        # cover_offset_pose = [52.306, 11.298, -287.556, 0.744, 2.402, -1.644]
+                        # 大唐
+                        cover_offset_pose = [79.492, 2.061, -287.336, -0.834, -2.816, 1.438]
+                        # cover_offset_pose = [66.778, -3.266, -284.626, -2.154, -0.693, -1.609]
+                        # cover_offset_pose = [0, 0, 0, 0, 0, 0]
+                        cover_offset_matrix = pose_to_matrix(cover_offset_pose)
+                        target_matrix = cur_tcp_matrix @ (cover_3D_matrix @ cover_offset_matrix)
 
-                    # cover_offset_pose = [0, 0, 0, 0, 0, 0]
-                    cover_offset_pose = [84.871, 29.584, -290.515, -3.085, -4.302, 0.003]
+                    else:
+                        current_tool_pose = get_tcp_pose_in_tool_mm(
+                            robot, robot_cfg, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(insert)")
+                        if current_tool_pose is None:
+                            logger.warning("Failed to read tool %d TCP", INSERT_TOOL_ID)
+                            continue
+                        cur_tcp_matrix = pose_to_matrix(current_tool_pose)
+                        cover_offset_pose = [0, 0, 0, -2, 0, 0]
 
-                    cover_offset_matrix = pose_to_matrix(cover_offset_pose)
-                    target_matrix = cur_tcp_matrix @ (cover_3D_matrix @ cover_offset_matrix)
+                        cover_offset_matrix = pose_to_matrix(cover_offset_pose)
+                        target_matrix = cur_tcp_matrix @ cover_offset_matrix
+
                     target_pose = matrix_to_pose(target_matrix)
+                    print(f" pose: {target_pose}")
+                    logger.info("  Target TCP for coarse alignment: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
+                                *target_pose)
+                        
+                    cur_joint = robot.get_joint_pose()
+                    print("cur_joint: ", cur_joint)
+                    target_joint = robot.inverse_kinematics(target_pose=target_pose, initial_joints=cur_joint)
+                    print("tar_joint: ", target_joint)
 
-                    # logger.info("  Target TCP for coarse alignment: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
-                    #             *target_pose)
-                    # logger.info(f"  Target TCP for coarse alignment: []",
-                    #             *target_pose)
-                    
-                    # cur_joint = robot.get_joint_pose()
-                    # target_joint = robot.inverse_kinematics(target_pose, cur_joint)
-                    # robot.move_joint(target_joint, speed=25)
-                    robot.move_linear(CartesianPose(*target_pose))
+                    robot.move_by_joint_list(joints=[target_joint], speeds=[30])
+                    # robot.move_linear(CartesianPose(*target_pose))
+
+
                            
             elif key == ord('5'):
 
@@ -987,7 +1125,7 @@ def main():
                     logger.warning("Failed to read tool %d TCP", INSERT_TOOL_ID)
                     continue
 
-                retract_offset_mm = -50
+                retract_offset_mm = -120
 
                 insert_pose = offset_pose_along_tool_axis(current_tool_pose, float(retract_offset_mm), axis='z')
                 safe, reason = check_oneshot_safety(abs(retract_offset_mm), 0.0, args.max_trans, args.max_rot)
@@ -1087,7 +1225,9 @@ def main():
                     logger.warning("Failed to read tool %d TCP", INSERT_TOOL_ID)
                     continue
 
+                before_retract_joint = robot.get_joint_pose()
                 retract_pose = offset_pose_along_tool_axis(current_tool_pose, -100.0, axis='z')
+                retract_joint = robot.inverse_kinematics(target_pose=retract_pose, initial_joints=before_retract_joint)
 
                 logger.info("Retract 100 mm along tool Z-axis")
                 logger.info("  Current TCP: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
@@ -1100,7 +1240,7 @@ def main():
                 else:
                     moving = True
                     motion_success = True
-                    robot.set_speed(50)
+                    robot.set_speed(100)
                     ok = execute_move(robot, retract_pose, timeout=args.move_timeout)
                     if ok:
                         logger.info("Retract 100mm complete")
@@ -1129,6 +1269,18 @@ def main():
                         arm_controller.disconnect()
                     else:
                         logger.warning("Skipping servo reset due to motion failure")
+                    robot.set_speed(DEFAULT_SPEED)
+                
+                # 归枪点写入json
+                with open('/home/nvidia/Downloads/HD/HD_0701/scripts/poses_config.json', 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                    data["GUN_HOME2"] = before_retract_joint
+                    data["GUN_HOME1"] = retract_joint
+
+                with open('/home/nvidia/Downloads/HD/HD_0701/scripts/poses_config.json', 'w', encoding='utf-8') as f:
+                    json.dump(data, f, ensure_ascii=False, indent=4)
+                
+                flow.update_CFG()
 
             elif key == ord('6'):
                 # 硬编码: 关节运动到预定义位置 1 (调试用)
@@ -1171,7 +1323,7 @@ def main():
 
                 # target_pose = apply_relative_pose(current_pose, takegun_offset)
                 current_matrix = pose_to_matrix(current_pose)
-                offset_pose = [60.948, -206.795, 296.431, -14.125, -0.417, 0.467]
+                offset_pose = [96.934, -163.317, 242.083, -4.635, -4.807, -1.68]
                 
                 offset_matrix = pose_to_matrix(offset_pose)
                 target_matrix = current_matrix @ offset_matrix
@@ -1205,7 +1357,7 @@ def main():
                         logger.info("Relative offset move complete")
                         current_tool_pose = get_robot_tcp_pose_mm(robot, robot_cfg)
                         if current_tool_pose is not None:
-                            advance_pose = offset_pose_along_tool_axis(current_tool_pose, 0.0, axis='z')
+                            advance_pose = offset_pose_along_tool_axis(current_tool_pose, 120.0, axis='z')
                             logger.info("Take gun: advance 120 mm along tool Z-axis")
                             logger.info("  Target: X=%.2f Y=%.2f Z=%.2f Rx=%.2f Ry=%.2f Rz=%.2f",
                                         *advance_pose)
@@ -1231,32 +1383,51 @@ def main():
                     if final_pose is not None:
                         logger.info("  Final: X=%.2f Y=%.2f Z=%.2f mm, Rx=%.2f Ry=%.2f Rz=%.2f deg", *final_pose)
 
+                    robot.set_speed(DEFAULT_SPEED)
                     # 自动触发夹爪闭合 + 舵机按下（原按键 v，已合并按键 8）
-                    # if motion_success:
-                    #     while robot.is_moving():
-                    #         logger.info("Waiting for robot to stop before gripper action...")
-                    #         time.sleep(0.1)
-                    #     logger.info("Auto-trigger gripper close + servo press")
-                    #     flow.gripper.set_speed(30)
-                    #     flow.gripper.set_force(75)
-                    #     flow.gripper.set_position(32)
-                    #     timeout_s = 5.0
-                    #     t0 = time.time()
-                    #     while True:
-                    #         status = flow.gripper.get_grip_status()
-                    #         if status in (1, 2):
-                    #             logger.info("Gripper action complete (status=%d)", status)
-                    #             break
-                    #         if time.time() - t0 > timeout_s:
-                    #             logger.warning("Gripper action timeout after %.1fs (status=%s)", timeout_s, status)
-                    #             break
-                    #         time.sleep(0.1)
-                    #     arm_controller = SMSSTSController("/dev/ttysWK1")
-                    #     arm_controller.connect()
-                    #     arm_controller.press_trigger()
-                    #     arm_controller.disconnect()
-                    # else:
-                    #     logger.warning("Skipping gripper+servo due to motion failure")
+                    if motion_success:
+                        while robot.is_moving():
+                            logger.info("Waiting for robot to stop before gripper action...")
+                            time.sleep(0.1)
+                        logger.info("Auto-trigger gripper close + servo press")
+                        flow.gripper.set_speed(30)
+                        flow.gripper.set_force(100)
+                        flow.gripper.set_position(52)
+                        timeout_s = 5.0
+                        t0 = time.time()
+                        while True:
+                            status = flow.gripper.get_grip_status()
+                            if status in (1, 2):
+                                logger.info("Gripper action complete (status=%d)", status)
+                                break
+                            if time.time() - t0 > timeout_s:
+                                logger.warning("Gripper action timeout after %.1fs (status=%s)", timeout_s, status)
+                                break
+                            time.sleep(0.1)
+
+                        # 抬升运动
+                        current_pose = get_tcp_pose_in_tool_mm(
+                            robot, robot_cfg, INSERT_TOOL_ID, label=f"tool {INSERT_TOOL_ID}(insert)")
+                        current_matrix = pose_to_matrix(current_pose)
+                        # lift_pose = [-5.115, 34.389, -2.088, 5.199, 0.0, 0.0]
+                        lift_pose = [-5.115, 10.389, -2.088, 3.199, 0.0, 0.0]
+                        
+                        lift_matrix = pose_to_matrix(lift_pose)
+                        target_matrix = current_matrix @ lift_matrix
+                        target_pose = matrix_to_pose(target_matrix)
+                        cart = CartesianPose(
+                            x=target_pose[0], y=target_pose[1], z=target_pose[2],
+                            rx=target_pose[3], ry=target_pose[4], rz=target_pose[5],
+                        )
+                        ok = robot.move_joint_and_wait(cart, speed = 10, timeout=args.move_timeout)
+                        logger.info("抬升运动完成")
+
+                        arm_controller = SMSSTSController("/dev/ttysWK1")
+                        arm_controller.connect()
+                        arm_controller.press_trigger()
+                        arm_controller.disconnect()
+                    else:
+                        logger.warning("Skipping gripper+servo due to motion failure")
 
                 # time.sleep(0.2)
 
@@ -1317,32 +1488,72 @@ def main():
                 #     else:
                 #         logger.warning("Skipping servo reset due to motion failure")
 
-
-            elif key == ord('g'):
-                # 工艺流程: 步骤 1
-                flow.run(1)
             elif key == ord('b'):
-                # flow.run(2)
+                # 取小盖对准后的相对运动
                 current_pose = robot.get_tcp_pose()
                 current_matrix = pose_to_matrix(current_pose)
-                offset_pose_cover = [81.052, -215.814, 263.708, -6.308, -3.623, -1.393]
+                offset_pose_cover = [15.786, -187.891, 263.694, -9.333, 2.806, -4.281]
                 offset_matrix = pose_to_matrix(offset_pose_cover)
                 target_matrix = current_matrix @ offset_matrix
                 target_pose = matrix_to_pose(target_matrix)
                 # robot.move_linear(CartesianPose(*target_pose))
                 take_cover_pose = robot.relative_tool_pose(dz = 50, init_pose = target_pose).to_list()
-                robot.move_by_pose_list(poses = [target_pose , take_cover_pose], speeds = [100, 50])
+                # robot.move_by_pose_list(poses = [target_pose , take_cover_pose], speeds = [100, 50])
+                current_joint = robot.get_joint_pose()
+                target_joint = robot.inverse_kinematics(target_pose=target_pose, initial_joints=current_joint)
+                take_cover_joint = robot.inverse_kinematics(target_pose=take_cover_pose, initial_joints=current_joint)
+
+                robot.move_by_joint_list(joints = [target_joint , take_cover_joint], speeds = [25, 15])
+
+                if already_take_inner_cover == False:
+                    with open('/home/nvidia/Downloads/HD/HD_0701/scripts/poses_config.json', 'r', encoding='utf-8') as f:
+                        data = json.load(f)
+                        data["PUSH_POINT1"] = target_pose
+                        data["PUSH_POINT2"] = take_cover_pose
+
+                    with open('/home/nvidia/Downloads/HD/HD_0701/scripts/poses_config.json', 'w', encoding='utf-8') as f:
+                        json.dump(data, f, ensure_ascii=False, indent=4)
+                    
+                    flow.update_CFG()
+                    logger.info('PUSH POINT1 POINT2已写入json.')
+
+            elif key == ord('g'):
+                # 步骤 1: 开大盖
+                robot.set_speed(DEFAULT_SPEED)
+                if outer_cover_is_opened == False:
+                    flow.run(1)
+                else:
+                    flow.run(8)
 
             elif key == ord('h'):
-                # 工艺流程: 步骤 2
-                flow.run(3)
+                # 步骤 2: 夹住小盖并放盖
+                flow.run(2)
+                already_take_inner_cover = True
+
             elif key == ord('j'):
-                # 工艺流程: 步骤 3
-                flow.run(4)
+                # 步骤 3: 移动到插枪点并沿法兰z insert
+                flow.run(3)
+
             elif key == ord('k'):
-                # 工艺流程: 步骤 4
+                # 步骤 4: 归枪
+                flow.run(4)
+                already_return_gun = True
+
+
+            elif key == ord('l'):
+                # 步骤 5： 移动到取小盖的对准点
                 flow.run(5)
+            elif key == ord('p'):
+                # 步骤 6：夹住小盖并放回、关大盖
+                flow.run(7)
+                # 回到初始点
                 flow.run(6)
+            
+            elif key == ord('x'):
+                current_pose = robot.get_tcp_pose()
+                current_pose[2] += 100
+                robot.move_linear_new(target = CartesianPose(*current_pose), speed = 10)
+
         
     finally:
         stop_event.set()

@@ -12,7 +12,10 @@ import ctypes
 import logging
 import math
 import os
+from scipy.spatial.transform import Rotation as R
 
+
+logger = logging.getLogger(__name__)
 
 
 class JointPose:
@@ -50,13 +53,13 @@ class RobotInterface:
     # Modbus 寄存器地址常量
     REG_POWERON_WRITE = 2
     REG_START_WRITE = 3
-    REG_MODE_WRITE = 7
-    REG_MODE3TARGET_WRITE = 10000
+    REG_MODE_WRITE = 7 # 设置力控模式，模式1力控，模式3带目标位移的力控
+    REG_MODE3TARGET_WRITE = 10000 # 目标位移
     REG_JOINTDATA_WRITE = 15200
     REG_JOINTDATASENDSTATE_WRITE = 15212
-    REG_JOINTDATA_READ = 12288
-    REG_MODE_READ = 8
-    REG_MOTIONDONE_READ = 6
+    REG_JOINTDATA_READ = 12288 # 读取关节角数据
+    REG_MODE_READ = 8 # 读取当前力控模式 1 插枪，3 拔枪
+    REG_MOTIONDONE_READ = 6 # 读取运动完成标志
     REG_POWERON_READ = 4
 
     def __init__(self, kin_lib_path: str = "/home/nvidia/SWG/ToCamera/RobotControlkeba.so", heartbeat_interval: float = 5.0):
@@ -75,6 +78,7 @@ class RobotInterface:
         # 心跳线程
         self.heartbeat_thread: Optional[threading.Thread] = None
         self.heartbeat_running = False
+        self.heartbeat_interval = heartbeat_interval
 
         # 加载运动学共享库
         self.kin_lib = None
@@ -131,16 +135,17 @@ class RobotInterface:
     def _heartbeat(self):
         """每隔5s读一次寄存器保持连接"""
         while self.heartbeat_running:
-            time.sleep(5)
+            time.sleep(self.heartbeat_interval)
             if self.client and self.client.is_socket_open():
                 try:
-                    self.client.read_holding_registers(address=self.REG_POWERON_READ, count = 1)
+                    with self.lock:
+                        self.client.read_holding_registers(address=self.REG_POWERON_READ, count=1)
                     print("[Heartbeat] 心跳正常")
                 except Exception as e:
-                    print("[Heartbeat] 心跳异常")
+                    print(f"[Heartbeat] 心跳异常: {e}")
             else:
                 print("[Heartbeat] 连接已断开，尝试重连...")
-                self.__reconnect()
+                self._reconnect()
 
     def _reconnect(self):
         """重连函数"""
@@ -257,10 +262,11 @@ class RobotInterface:
                     print(f"[Init] 连接成功: {ip}:{port}")
                     
                     # ==================== 修改2: 连接成功后启动心跳线程 ====================
-                    self.heartbeat_running = True
-                    self.heartbeat_thread = threading.Thread(target=self._heartbeat, daemon=True)
-                    self.heartbeat_thread.start()
-                    print("[Heartbeat] 心跳线程已启动")
+                    if not (self.heartbeat_thread and self.heartbeat_thread.is_alive()):
+                        self.heartbeat_running = True
+                        self.heartbeat_thread = threading.Thread(target=self._heartbeat, daemon=True)
+                        self.heartbeat_thread.start()
+                        print("[Heartbeat] 心跳线程已启动")
                     return True
                 else:
                     print(f"[Init] 第 {attempt + 1} 次连接失败")
@@ -475,6 +481,20 @@ class RobotInterface:
         print("[arm_move_joint] 关节运动指令下发成功")
         return True
 
+    def is_joint_equal(self, j1: JointPose, j2: JointPose, decimal: int = 2) -> bool:
+        """比较两个关节角是否相等（保留指定位小数，默认2位）"""
+        if j1 is None or j2 is None:
+            return False
+
+        return (
+            round(j1.Q1, decimal) == round(j2.Q1, decimal) and
+            round(j1.Q2, decimal) == round(j2.Q2, decimal) and
+            round(j1.Q3, decimal) == round(j2.Q3, decimal) and
+            round(j1.Q4, decimal) == round(j2.Q4, decimal) and
+            round(j1.Q5, decimal) == round(j2.Q5, decimal) and
+            round(j1.Q6, decimal) == round(j2.Q6, decimal)
+        )
+
     def get_keba_joint_data(self) -> Optional[JointPose]:
         """读取当前关节角度"""
         if not self.client:
@@ -523,6 +543,14 @@ class RobotInterface:
                 except ModbusException as e:
                     print(f"[arm_move_force] 设置模式3失败: {e}")
                     return False
+        elif mode == 0:
+            with self.lock:
+                try:
+                    self.client.write_register(self.REG_MODE_WRITE, 0)
+                except ModbusException as e:
+                    print(f"[arm_move_force] 设置模式0失败: {e}")
+                    return False
+    
         else:
             print(f"[arm_move_force] 不支持的模式: {mode}")
             return False
@@ -538,7 +566,7 @@ class RobotInterface:
 
         with self.lock:
             try:
-                result = self.client.read_holding_registers(self.REG_MODE_READ, 1)
+                result = self.client.read_holding_registers(address=self.REG_MODE_READ, count=1)
                 if result.isError():
                     print(f"[get_keba_mode_state] 读取失败: {result}")
                     return None
@@ -555,7 +583,7 @@ class RobotInterface:
 
         with self.lock:
             try:
-                result = self.client.read_holding_registers(self.REG_MOTIONDONE_READ, 1)
+                result = self.client.read_holding_registers(address=self.REG_MOTIONDONE_READ, count=1)
                 if result.isError():
                     print(f"[get_keba_motion_done] 读取失败: {result}")
                     return None
@@ -572,7 +600,7 @@ class RobotInterface:
 
         with self.lock:
             try:
-                result = self.client.read_holding_registers(self.REG_POWERON_READ, 1)
+                result = self.client.read_holding_registers(address=self.REG_POWERON_READ, count=1)
                 if result.isError():
                     print(f"[arm_get_powerStatus] 读取失败: {result}")
                     return None
@@ -591,6 +619,7 @@ class RobotInterface:
 
     def close(self):
         """关闭 Modbus 连接"""
+        self.heartbeat_running = False
         if self.client:
             self.client.close()
             self.client = None
@@ -627,12 +656,12 @@ class RobotInterface:
         Q2 -= 90, Q3 = -Q3, Q4 -= 90
         返回格式：(x_m, y_m, z_m, rx_deg, ry_deg, rz_deg)
         """
-        if not self._connected:
+        if not self.client:
             logger.debug("KEBA 未连接，无法获取 TCP 位姿")
             return None
 
         # 1. 读取关节角
-        joint = self._read_joint_pose()
+        joint = self.get_keba_joint_data()
         if joint is None:
             return None
 
@@ -646,9 +675,10 @@ class RobotInterface:
         q6 = joint.Q6
         # =================================================================
 
-        # 2. 调用正运动学 C 库
+        # 2. 调用正运动学 C 库，保持与 actuator/keba_control_interface.py 一致
         try:
-            pose = self._kin_lib.JnttoZYX(q1, q2, q3, q4, q5, q6)
+            T = np.zeros((4, 4), dtype=np.float64)
+            pose = self.kin_lib.JnttoZYX(q1, q2, q3, q4, q5, q6, T)
         except Exception as exc:
             logger.error("正运动学求解失败: %s", exc)
             return None
@@ -662,6 +692,65 @@ class RobotInterface:
             round(float(pose.pitch), 6),
             round(float(pose.yaw), 6),
         )
+
+
+    def move_linear(self, target_pose: CartesianPose, wait: bool = True, timeout: float = 30.0) -> bool:
+        """
+        直线运动（基于关节运动 + 逆解实现）。
+        逻辑对齐 KEBA/actuator/keba_control_interface.py。
+        """
+        if not self.client:
+            print("[arm_move_line] 未初始化连接")
+            return False
+
+        current_joint = self.get_keba_joint_data()
+        if current_joint is None:
+            print("[arm_move_line] 获取当前关节角失败")
+            return False
+
+        current_joint_fk = JointPose(
+            Q1=current_joint.Q1,
+            Q2=current_joint.Q2 - 90.0,
+            Q3=-current_joint.Q3,
+            Q4=current_joint.Q4 - 90.0,
+            Q5=current_joint.Q5,
+            Q6=current_joint.Q6,
+        )
+        target_joint = self.inverse_kinematics(target_pose, current_joint_fk)
+        if target_joint is None:
+            print("[arm_move_line] 逆解失败")
+            return False
+
+        target_joint_ctrl = JointPose(
+            Q1=target_joint.Q1,
+            Q2=target_joint.Q2 + 90.0,
+            Q3=-target_joint.Q3,
+            Q4=target_joint.Q4 + 90.0,
+            Q5=target_joint.Q5,
+            Q6=target_joint.Q6,
+        )
+
+        ret = self.arm_move_joint(target_joint_ctrl)
+        if not ret or not wait:
+            return ret
+
+        deadline = time.time() + float(timeout)
+        while time.time() < deadline:
+            if self.is_joint_equal(self.arm_get_current_joint(), target_joint_ctrl):
+                return True
+            time.sleep(0.1)
+        print(f"[arm_move_line] 等待关节到位超时({timeout}s)")
+        return False
+
+    def _wait_until_target_reached(self, target_pose: CartesianPose, timeout: float = 30.0) -> bool:
+        """等待控制器运动完成标志位。"""
+        deadline = time.time() + float(timeout)
+        while time.time() < deadline:
+            done = self.get_keba_motion_done()
+            if done == 1:
+                return True
+            time.sleep(0.1)
+        return False
 
 
     # ==================== 核心：相对运动接口 ====================
@@ -708,18 +797,11 @@ class RobotInterface:
         )
 
         # 3. 执行直线运动
-        ret = self.move_linear(target_pose)
-        if ret != 0:
+        ret = self.move_linear(target_pose, wait=wait, timeout=timeout)
+        if not ret:
             logger.error(f"move_relative_base: 运动启动失败，错误码={ret}")
-            return -1
-
-        # 4. 等待完成
-        if wait:
-            success = self._wait_until_target_reached(target_pose, timeout)
-            if not success:
-                logger.error(f"move_relative_base: 运动超时({timeout}s)")
-                return -2
-            logger.info("move_relative_base: 运动完成")
+            return -2 if wait else -1
+        logger.info("move_relative_base: 运动完成")
         return 0
 
     def move_relative_tool(
@@ -773,18 +855,11 @@ class RobotInterface:
         )
 
         # 5. 执行直线运动
-        ret = self.move_linear(target_pose)
-        if ret != 0:
+        ret = self.move_linear(target_pose, wait=wait, timeout=timeout)
+        if not ret:
             logger.error(f"move_relative_tool: 运动启动失败，错误码={ret}")
-            return -1
-
-        # 6. 等待完成
-        if wait:
-            success = self._wait_until_target_reached(target_pose, timeout)
-            if not success:
-                logger.error(f"move_relative_tool: 运动超时({timeout}s)")
-                return -2
-            logger.info("move_relative_tool: 运动完成")
+            return -2 if wait else -1
+        logger.info("move_relative_tool: 运动完成")
         return 0
 
 
@@ -796,7 +871,7 @@ def main():
     # 按需处理参数
     if len(args) > 0:
         print("第一个参数:", args[0])
-        robot = RobotInterface(kin_lib_path="/home/nvidia/Downloads/HD/HD_0323/KEBA/RobotControlkeba.so")
+        robot = RobotInterface(kin_lib_path="/home/nvidia/Downloads/HD/HD_0701/KEBA/RobotControlkeba.so")
     # 初始化连接（假设机器人 IP 为 192.168.1.100，端口 502）
         if robot.init_robot("192.168.1.133", 502):
             # 读取当前关节角度
@@ -812,9 +887,32 @@ def main():
             elif args[0] == "power_on":
                 robot.arm_PowerON()
             elif args[0] == "mode_1": # 插枪
+                time.sleep(0.5)
                 robot.arm_move_force(1)
+                while True:
+                    ret = robot.get_keba_motion_done()
+                    print(ret)
+                    if ret == 1:
+                        break
+                print('ret = ', ret)
             elif args[0] == "mode_3":
                 robot.arm_move_force(3, 70) # 拔枪
+                time.sleep(0.5)
+                while True:
+                    ret = robot.get_keba_motion_done()
+                    print(ret)
+                    # if ret == 1:
+                    #     break
+                print('ret = ', ret)
+            elif args[0] == "mode_0":
+                robot.arm_move_force(0) # 初始化
+                time.sleep(0.5)
+                while True:
+                    ret = robot.get_keba_motion_done()
+                    print(ret)
+                    if ret == 0:
+                        break
+                print('ret = ', ret)
             elif args[0] == "control":
                 # 关节角->位姿
                 current_joint = robot.arm_get_current_joint()
@@ -835,7 +933,7 @@ def main():
                 if cartesian:
                     print("当前笛卡尔位姿:", cartesian)
 
-                with open("/home/nvidia/Downloads/HD/HD_0323/KEBA/log.txt",mode='+a') as f:
+                with open("/home/nvidia/Downloads/HD/HD_0701/KEBA/log.txt",mode='+a') as f:
                     f.write(str(cartesian)+'\n')
                     
                     f.close()

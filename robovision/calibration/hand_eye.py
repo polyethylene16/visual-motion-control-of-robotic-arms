@@ -689,7 +689,7 @@ def load_hand_eye_result(path: str) -> np.ndarray:
     Returns:
         4x4 numpy 矩阵
     """
-    T = np.loadtxt(path)
+    T = np.loadtxt(path, comments='#')  # 支持以 # 开头的注释行
     if T.shape == (3, 4):
         mat = np.eye(4)
         mat[:3, :] = T

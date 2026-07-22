@@ -56,7 +56,7 @@ cv2.setUseOptimized(True)
 
 DEFAULT_MAX_TRANS_MM = 400.0
 DEFAULT_MAX_ROT_DEG = 40.0
-DEFAULT_SPEED = 4
+DEFAULT_SPEED = 15
 MOVE_TIMEOUT = 30.0
 INSERT_TOOL_ID = 0
 BASE_TOOL_ID = 0
@@ -212,7 +212,7 @@ def parse_args(argv=None):
                         help=f'最大允许旋转 deg（默认 {DEFAULT_MAX_ROT_DEG}）')
     parser.add_argument('--speed', type=int, default=DEFAULT_SPEED,
                         help=f'运动速度 %%（默认 {DEFAULT_SPEED}）')
-    parser.add_argument('--insert-cm', type=float, default=30,
+    parser.add_argument('--insert-cm', type=float, default=5,
                         help='按 i 时沿 2 号工具坐标系 z 轴前进距离（cm）')
     parser.add_argument('--move-timeout', type=float, default=MOVE_TIMEOUT,
                         help=f'普通运动等待超时秒数（默认 {MOVE_TIMEOUT}）')

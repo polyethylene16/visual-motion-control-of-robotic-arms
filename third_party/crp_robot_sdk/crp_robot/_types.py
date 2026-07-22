@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import List, Optional
 
-
 @dataclass
 class RobotPosition:
     """
@@ -23,6 +22,7 @@ class RobotPosition:
     ext_joint: List[float] = field(default_factory=lambda: [0.0] * 6)
     cfg: List[int]         = field(default_factory=lambda: [0] * 4)
 
+
     def to_pos6(self) -> List[float]:
         return [self.x, self.y, self.z, self.Rx, self.Ry, self.Rz]
 
@@ -36,6 +36,14 @@ class RobotPosition:
             ext_joint=list(ext) if ext else [0.0]*6,
             cfg=list(cfg) if cfg else [0]*4,
         )
+
+    def set_pose(self,pos: List):
+        self.x = pos[0]
+        self.y = pos[1]
+        self.z = pos[2]
+        self.Rx = pos[3]
+        self.Ry = pos[4]
+        self.Rz = pos[5]
 
 
 @dataclass

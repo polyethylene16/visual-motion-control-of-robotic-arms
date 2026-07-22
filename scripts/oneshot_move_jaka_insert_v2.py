@@ -71,7 +71,7 @@ from robovision.visualization.aruco_overlay import draw_aruco_result_for_display
 from third_party.robot_driver.robot_driver_interface import CartesianPose
 
 try:
-    from magnet_interface import magnet_control, magnet_close
+    from scripts.magnet_interface import magnet_control, magnet_close
 except ImportError:
     def magnet_control(enabled):
         logger.warning("magnet_interface 不可用，跳过磁吸%s", "吸合" if enabled else "断开")

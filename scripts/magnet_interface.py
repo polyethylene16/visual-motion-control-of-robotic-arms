@@ -1,12 +1,13 @@
 from pymodbus.client import ModbusSerialClient
 from pymodbus.exceptions import ModbusException
+from typing import Optional
 
 PORT = "/dev/ttysWK3"
 BAUDRATE = 115200
 UNIT_ID = 2 
 COIL_ADDRESS = 0
 
-_client: ModbusSerialClient | None = None
+_client: Optional[ModbusSerialClient] = None
 
 def magnet_control(state:bool)->bool:
     global _client
@@ -21,7 +22,7 @@ def magnet_control(state:bool)->bool:
                 timeout = 1
             )
             if not _client.connect():
-                print(f"串口连接失败：{port}")
+                print(f"串口连接失败：{PORT}")
                 _client = None
                 return False
             print("Modbus初始化成功")
@@ -34,7 +35,7 @@ def magnet_control(state:bool)->bool:
         result = _client.write_coil(
             address = COIL_ADDRESS,
             value = state,
-            device_id = UNIT_ID
+            slave = UNIT_ID
         )
         if result.isError():
             print(f"[Error]写入线圈失败：{result}")
@@ -57,13 +58,12 @@ def magnet_close()->None:
         print("磁吸模块Modbus连接已关闭")
 
 if __name__ == "__main__":
-    magnet_control(1)
+    magnet_control(0)
     magnet_close()
 
 
 
-
-
+    
 
 
         

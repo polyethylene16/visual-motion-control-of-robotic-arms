@@ -42,7 +42,7 @@ from robovision.io.pose_file import load_pose_file
 from third_party.robot_driver.robot_driver_interface import CartesianPose
 
 try:
-    from magnet_interface import magnet_control, magnet_close
+    from scripts.magnet_interface import magnet_control, magnet_close
 except ImportError:
     def magnet_control(enabled):
         logger.warning("magnet_interface 不可用，跳过磁吸%s", "吸合" if enabled else "断开")
@@ -57,7 +57,7 @@ logger = logging.getLogger(__name__)
 cv2.setNumThreads(1)
 cv2.setUseOptimized(True)
 
-DEFAULT_MAX_TRANS_MM = 450.0
+DEFAULT_MAX_TRANS_MM = 600.0
 DEFAULT_MAX_ROT_DEG = 35.0
 DEFAULT_SPEED = 4
 MOVE_TIMEOUT = 30.0
@@ -711,12 +711,12 @@ def parse_args(argv=None):
                         help='稳定窗口内 ArUco 平移误差最大波动 mm（默认 0.5）')
     parser.add_argument('--force-insert-active-wait-s', type=float, default=0.0,
                         help='兼容保留参数；力控插入现已由驱动阻塞等待完成（默认 0.0）')
-    parser.add_argument('--force-insert-wait-s', type=float, default=2.0,
-                        help='力控插入完成后额外保持再拔出的秒数（默认 2.0）')
+    parser.add_argument('--force-insert-wait-s', type=float, default=6.0,
+                        help='力控插入完成后额外保持再拔出的秒数（默认 6.0）')
     parser.add_argument('--force-insert-done-timeout-s', type=float, default=30.0,
                         help='固定等待后继续等待 KEBA 插枪完成标志位的超时秒数（默认 30.0）')
-    parser.add_argument('--force-retract-wait-s', type=float, default=2.0,
-                        help='力控拔出完成后安全等待再归枪的秒数（默认 2.0）')
+    parser.add_argument('--force-retract-wait-s', type=float, default=12.0,
+                        help='力控拔出完成后安全等待再归枪的秒数（默认 5.0）')
     parser.add_argument('--force-retract-done-timeout-s', type=float, default=30.0,
                         help='固定等待后继续等待 KEBA 拔枪完成标志位的超时秒数（默认 30.0）')
     parser.add_argument('--return-joint-initial-wait-s', type=float, default=8.0,
@@ -1203,6 +1203,13 @@ def main():
             poll_interval_s=0.1,
         ):
             raise RuntimeError("4.3 力控拔出下发失败")
+        return True  # 移除内置等待，等待由单独步骤完成
+
+    def _auto_force_retract_safety_wait():
+        check_abort(abort_event, "力控拔出完成后安全等待")
+        if args.no_robot:
+            logger.info("[DRY RUN] 不执行力控拔出完成后安全等待")
+            return True
         return wait_force_safety_delay(
             abort_event,
             wait_s=args.force_retract_wait_s,
@@ -1235,7 +1242,7 @@ def main():
         )
 
     def _run_auto_flow():
-        total = 14
+        total = 15  # 增加力控拔出后等待步骤
         logger.info("========== 自动流程开始，共 %d 个阶段 ==========", total)
         _stage(1, total, "运动到取枪 TCP 位置",
                lambda: _auto_move_pose(auto_cfg.gun_pickup_pose, "1.1 运动到取枪 TCP 位置",
@@ -1261,11 +1268,13 @@ def main():
                _auto_force_insert_safety_wait)
         _stage(11, total, "力控拔出",
                _auto_force_retract)
-        _stage(12, total, "归枪预备关节点",
+        _stage(12, total, f"力控拔出完成后保持 {args.force_retract_wait_s:.2f}s",
+               _auto_force_retract_safety_wait)
+        _stage(13, total, "归枪预备关节点",
                lambda: _auto_joint_move(auto_cfg.return_pre_joint, "5.1 归枪预备关节点"))
-        _stage(13, total, "归枪最终关节点",
+        _stage(14, total, "归枪最终关节点",
                lambda: _auto_joint_move(auto_cfg.return_final_joint, "5.2 归枪最终关节点"))
-        _stage(14, total, "关闭磁吸并归枪退出(保持按1距离)",
+        _stage(15, total, "关闭磁吸并归枪退出(保持按1距离)",
                _auto_release_and_retract)
         logger.info("========== 自动流程完成，共 %d 个阶段 ==========", total)
 

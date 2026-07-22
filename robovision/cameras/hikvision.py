@@ -38,11 +38,24 @@ def _import_mvs():
             MvCamera, MV_CC_DEVICE_INFO_LIST, MV_CC_DEVICE_INFO,
             MV_GIGE_DEVICE, MV_USB_DEVICE, MV_GENTL_GIGE_DEVICE,
             MV_GENTL_CAMERALINK_DEVICE, MV_GENTL_CXP_DEVICE, MV_GENTL_XOF_DEVICE,
-            MV_ACCESS_Exclusive, MV_TRIGGER_MODE_OFF,
+            MV_ACCESS_Exclusive, MV_ACCESS_Control, MV_ACCESS_Monitor,
+            MV_TRIGGER_MODE_OFF,
             MV_FRAME_OUT, MV_CC_HB_DECODE_PARAM, MV_CC_PIXEL_CONVERT_PARAM_EX,
             PixelType_Gvsp_RGB8_Packed, PixelType_Gvsp_Mono8,
         )
-        return locals()
+        from MvCameraControl_class import MVCC_FLOATVALUE
+        return {'MvCamera': MvCamera, 'MV_CC_DEVICE_INFO_LIST': MV_CC_DEVICE_INFO_LIST,
+                'MV_CC_DEVICE_INFO': MV_CC_DEVICE_INFO, 'MV_GIGE_DEVICE': MV_GIGE_DEVICE,
+                'MV_USB_DEVICE': MV_USB_DEVICE, 'MV_GENTL_GIGE_DEVICE': MV_GENTL_GIGE_DEVICE,
+                'MV_GENTL_CAMERALINK_DEVICE': MV_GENTL_CAMERALINK_DEVICE,
+                'MV_GENTL_CXP_DEVICE': MV_GENTL_CXP_DEVICE, 'MV_GENTL_XOF_DEVICE': MV_GENTL_XOF_DEVICE,
+                'MV_ACCESS_Exclusive': MV_ACCESS_Exclusive, 'MV_ACCESS_Control': MV_ACCESS_Control,
+                'MV_ACCESS_Monitor': MV_ACCESS_Monitor, 'MV_TRIGGER_MODE_OFF': MV_TRIGGER_MODE_OFF,
+                'MV_FRAME_OUT': MV_FRAME_OUT, 'MV_CC_HB_DECODE_PARAM': MV_CC_HB_DECODE_PARAM,
+                'MV_CC_PIXEL_CONVERT_PARAM_EX': MV_CC_PIXEL_CONVERT_PARAM_EX,
+                'PixelType_Gvsp_RGB8_Packed': PixelType_Gvsp_RGB8_Packed,
+                'PixelType_Gvsp_Mono8': PixelType_Gvsp_Mono8,
+                'MVCC_FLOATVALUE': MVCC_FLOATVALUE}
     except ImportError as e:
         raise RuntimeError(
             f"MVS SDK 未找到，请确认安装路径 {_MVS_PATH}\n错误: {e}"
@@ -62,6 +75,45 @@ _MONO_PIXEL_TYPES = frozenset([
     0x01100007,  # Mono14
     0x01100025,  # Mono16
 ])
+
+_SDK_ERROR_NAMES = {
+    0x80000000: "MV_E_HANDLE",
+    0x80000001: "MV_E_SUPPORT",
+    0x80000002: "MV_E_BUFOVER",
+    0x80000003: "MV_E_CALLORDER",
+    0x80000004: "MV_E_PARAMETER",
+    0x80000006: "MV_E_RESOURCE",
+    0x80000007: "MV_E_NODATA",
+    0x80000008: "MV_E_PRECONDITION",
+    0x80000009: "MV_E_VERSION",
+    0x8000000A: "MV_E_NOENOUGH_BUF",
+    0x8000000B: "MV_E_ABNORMAL_IMAGE",
+    0x8000000C: "MV_E_LOAD_LIBRARY",
+    0x8000000D: "MV_E_NOOUTBUF",
+    0x8000000E: "MV_E_ENCRYPT",
+    0x8000000F: "MV_E_OPENFILE",
+    0x80000010: "MV_E_BUF_IN_USE",
+    0x80000014: "MV_E_PORT_IN_USE",
+    0x8000001A: "MV_E_NORESPONSE",
+    0x80000107: "MV_E_GC_TIMEOUT",
+    0x80000203: "MV_E_ACCESS_DENIED",
+    0x80000204: "MV_E_BUSY",
+    0x80000205: "MV_E_PACKET",
+    0x80000206: "MV_E_NETER",
+    0x80000221: "MV_E_IP_CONFLICT",
+}
+
+
+def _format_sdk_ret(ret: int) -> str:
+    code = int(ret) & 0xFFFFFFFF
+    name = _SDK_ERROR_NAMES.get(code)
+    if name:
+        return f"0x{code:08x} ({name})"
+    return f"0x{code:08x}"
+
+
+def _format_ipv4(ip: int) -> str:
+    return f"{(ip >> 24) & 0xff}.{(ip >> 16) & 0xff}.{(ip >> 8) & 0xff}.{ip & 0xff}"
 
 
 class HikvisionCamera(CameraInterface):
@@ -107,10 +159,15 @@ class HikvisionCamera(CameraInterface):
         for i in range(device_list.nDeviceNum):
             info = cast(device_list.pDeviceInfo[i], POINTER(MV_CC_DEVICE_INFO)).contents
             if info.nTLayerType in (mvs['MV_GIGE_DEVICE'], mvs['MV_GENTL_GIGE_DEVICE']):
-                ip = info.SpecialInfo.stGigEInfo.nCurrentIp
-                ip_str = f"{(ip>>24)&0xff}.{(ip>>16)&0xff}.{(ip>>8)&0xff}.{ip&0xff}"
-                model = ''.join(chr(c) for c in info.SpecialInfo.stGigEInfo.chModelName if c)
-                logger.info("[%d] GigE model=%s ip=%s", i, model, ip_str)
+                gige = info.SpecialInfo.stGigEInfo
+                ip_str = _format_ipv4(gige.nCurrentIp)
+                mask_str = _format_ipv4(gige.nCurrentSubNetMask)
+                net_export = _format_ipv4(gige.nNetExport)
+                model = ''.join(chr(c) for c in gige.chModelName if c)
+                logger.info(
+                    "[%d] GigE model=%s ip=%s mask=%s net_export=%s",
+                    i, model, ip_str, mask_str, net_export,
+                )
             elif info.nTLayerType == mvs['MV_USB_DEVICE']:
                 model = ''.join(chr(c) for c in info.SpecialInfo.stUsb3VInfo.chModelName if c)
                 logger.info("[%d] USB model=%s", i, model)
@@ -123,10 +180,28 @@ class HikvisionCamera(CameraInterface):
 
         cam = MvCamera()
         dev_info = cast(device_list.pDeviceInfo[idx], POINTER(MV_CC_DEVICE_INFO)).contents
-        if cam.MV_CC_CreateHandle(dev_info) != 0:
-            raise RuntimeError("CreateHandle 失败")
-        if cam.MV_CC_OpenDevice(MV_ACCESS_Exclusive, 0) != 0:
-            raise RuntimeError("OpenDevice 失败")
+        if dev_info.nTLayerType in (mvs['MV_GIGE_DEVICE'], mvs['MV_GENTL_GIGE_DEVICE']):
+            access = {
+                'exclusive': MvCamera.MV_CC_IsDeviceAccessible(dev_info, mvs['MV_ACCESS_Exclusive']),
+                'control': MvCamera.MV_CC_IsDeviceAccessible(dev_info, mvs['MV_ACCESS_Control']),
+                'monitor': MvCamera.MV_CC_IsDeviceAccessible(dev_info, mvs['MV_ACCESS_Monitor']),
+            }
+            gige = dev_info.SpecialInfo.stGigEInfo
+            logger.info(
+                "选择 GigE 设备: ip=%s mask=%s net_export=%s accessible=%s",
+                _format_ipv4(gige.nCurrentIp),
+                _format_ipv4(gige.nCurrentSubNetMask),
+                _format_ipv4(gige.nNetExport),
+                access,
+            )
+
+        ret = cam.MV_CC_CreateHandle(dev_info)
+        if ret != 0:
+            raise RuntimeError(f"CreateHandle 失败: {_format_sdk_ret(ret)}")
+        ret = cam.MV_CC_OpenDevice(MV_ACCESS_Exclusive, 0)
+        if ret != 0:
+            cam.MV_CC_DestroyHandle()
+            raise RuntimeError(f"OpenDevice 失败: {_format_sdk_ret(ret)}")
 
         if dev_info.nTLayerType in (mvs['MV_GIGE_DEVICE'], mvs['MV_GENTL_GIGE_DEVICE']):
             pkt_size = cam.MV_CC_GetOptimalPacketSize()
@@ -134,8 +209,11 @@ class HikvisionCamera(CameraInterface):
                 cam.MV_CC_SetIntValue("GevSCPSPacketSize", pkt_size)
 
         cam.MV_CC_SetEnumValue("TriggerMode", MV_TRIGGER_MODE_OFF)
-        if cam.MV_CC_StartGrabbing() != 0:
-            raise RuntimeError("StartGrabbing 失败")
+        ret = cam.MV_CC_StartGrabbing()
+        if ret != 0:
+            cam.MV_CC_CloseDevice()
+            cam.MV_CC_DestroyHandle()
+            raise RuntimeError(f"StartGrabbing 失败: {_format_sdk_ret(ret)}")
 
         self._cam = cam
         self._mvs = mvs
@@ -244,6 +322,154 @@ class HikvisionCamera(CameraInterface):
             self._mvs['MvCamera'].MV_CC_Finalize()
         self._cam = None
         logger.info("海康相机资源已释放")
+
+    # --- 曝光 / 增益控制 ---
+
+    def _require_cam(self):
+        if self._cam is None:
+            raise RuntimeError("相机未初始化，请先调用 open()")
+
+    def set_exposure_auto(self, enable: bool) -> bool:
+        """开关自动曝光。enable=True -> Continuous, enable=False -> Off."""
+        self._require_cam()
+        try:
+            ret = self._cam.MV_CC_SetEnumValue("ExposureAuto", 2 if enable else 0)
+            return ret == 0
+        except Exception:
+            return False
+
+    def set_exposure_time(self, us: float) -> bool:
+        """设置手动曝光时间（微秒），需先关闭自动曝光。"""
+        self._require_cam()
+        try:
+            self._cam.MV_CC_SetEnumValue("ExposureAuto", 0)
+            ret = self._cam.MV_CC_SetFloatValue("ExposureTime", float(us))
+            return ret == 0
+        except Exception:
+            return False
+
+    def get_exposure_time(self) -> Optional[float]:
+        """获取当前曝光时间（微秒）。"""
+        self._require_cam()
+        try:
+            st = self._mvs['MVCC_FLOATVALUE']()
+            memset(byref(st), 0, sizeof(st))
+            ret = self._cam.MV_CC_GetFloatValue("ExposureTime", st)
+            if ret == 0:
+                return st.fCurValue
+        except Exception:
+            pass
+        return None
+
+    def set_gain(self, db: float) -> bool:
+        """设置模拟/数字增益（dB），需先关闭自动增益。"""
+        self._require_cam()
+        try:
+            self._cam.MV_CC_SetEnumValue("GainAuto", 0)
+            ret = self._cam.MV_CC_SetFloatValue("Gain", float(db))
+            return ret == 0
+        except Exception:
+            return False
+
+    def get_gain(self) -> Optional[float]:
+        """获取当前增益（dB）。"""
+        self._require_cam()
+        try:
+            st = self._mvs['MVCC_FLOATVALUE']()
+            memset(byref(st), 0, sizeof(st))
+            ret = self._cam.MV_CC_GetFloatValue("Gain", st)
+            if ret == 0:
+                return st.fCurValue
+        except Exception:
+            pass
+        return None
+
+    def set_gain_auto(self, enable: bool) -> bool:
+        """开关自动增益。enable=True -> Continuous, enable=False -> Off."""
+        self._require_cam()
+        try:
+            ret = self._cam.MV_CC_SetEnumValue("GainAuto", 2 if enable else 0)
+            return ret == 0
+        except Exception:
+            return False
+
+    def setup_auto_exposure(self, target_brightness=128, exposure_limit_ms=50, gain_limit_db=12) -> bool:
+        """
+        启用硬件自动曝光 + 自动增益，并设置上下限约束。
+        返回 True 表示全部成功（失败项仅记录日志不阻塞）。
+        """
+        self._require_cam()
+        ok = True
+
+        try:
+            self._cam.MV_CC_SetEnumValue("ExposureAuto", 2)
+        except Exception:
+            logger.warning("Failed to enable ExposureAuto")
+            ok = False
+
+        try:
+            self._cam.MV_CC_SetEnumValue("GainAuto", 2)
+        except Exception:
+            logger.warning("Failed to enable GainAuto")
+            ok = False
+
+        for param, val in [
+            ("AutoExposureTimeLowerLimit", 10.0),
+            ("AutoExposureTimeUpperLimit", float(exposure_limit_ms) * 1000),
+            ("AutoGainLowerLimit", 0.0),
+            ("AutoGainUpperLimit", float(gain_limit_db)),
+        ]:
+            try:
+                self._cam.MV_CC_SetFloatValue(param, val)
+            except Exception:
+                logger.debug("Failed to set %s (may not be supported)", param)
+
+        try:
+            self._cam.MV_CC_SetFloatValue("AutoTargetBrightness", float(target_brightness))
+        except Exception:
+            logger.debug("AutoTargetBrightness not supported on this model")
+
+        return ok
+
+    def set_ae_roi(self, x: int, y: int, w: int, h: int) -> bool:
+        """
+        设置自动曝光 ROI 区域（像素坐标）。w<=0 或 h<=0 时清除 ROI。
+
+        尝试多种 GenICam 参数名称以兼容不同 Hikvision 型号。
+        """
+        self._require_cam()
+        clear = (w <= 0 or h <= 0)
+
+        param_sets = [
+            ("AEAreaSelector", "AEAreaWidth", "AEAreaHeight",
+             "AEAreaOffsetX", "AEAreaOffsetY"),
+            ("AutoExposureROISelector", "AutoExposureROIWidth",
+             "AutoExposureROIHeight", "AutoExposureROIOffsetX",
+             "AutoExposureROIOffsetY"),
+        ]
+
+        for selector, wk, hk, oxk, oyk in param_sets:
+            try:
+                self._cam.MV_CC_SetEnumValue(selector, 0)
+                if clear:
+                    self._cam.MV_CC_SetIntValue(wk, 0)
+                    self._cam.MV_CC_SetIntValue(hk, 0)
+                    self._cam.MV_CC_SetIntValue(oxk, 0)
+                    self._cam.MV_CC_SetIntValue(oyk, 0)
+                else:
+                    self._cam.MV_CC_SetIntValue(wk, int(w))
+                    self._cam.MV_CC_SetIntValue(hk, int(h))
+                    self._cam.MV_CC_SetIntValue(oxk, int(x))
+                    self._cam.MV_CC_SetIntValue(oyk, int(y))
+                logger.debug("AE ROI set: x=%d y=%d w=%d h=%d (via %s)",
+                             x, y, w, h, selector)
+                return True
+            except Exception:
+                continue
+
+        # 相机不支持 AE ROI, 回退: 暂时关闭 AE 手动调到目标亮度
+        logger.debug("AE ROI not supported, falling back to manual exposure servo")
+        return False
 
     def get_intrinsics(self) -> CameraIntrinsics:
         return self._intrinsics

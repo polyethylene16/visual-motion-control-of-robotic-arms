@@ -324,7 +324,7 @@ void OnlineCubicFitCalc(double InputSixForce[6],double CurExgMat[4][4] ,double I
 	switch (OnlineFitStateFlg)
 	{
 	case OnlineFitInitState:
-		if (1 == OSdelayCnts(&DelayCnts, 20))
+		if (1 == OSdelayCnts(&DelayCnts, 1))
 		{
 			DelayCnts = 0;
 			// /*!< 初始上电，进行清零操作，所有变量函数清理*/
@@ -344,7 +344,7 @@ void OnlineCubicFitCalc(double InputSixForce[6],double CurExgMat[4][4] ,double I
 		}
 		break;
 	case OnlineFitPointPlanState:
-		if (1 == OSdelayCnts(&DelayCnts, 20))
+		if (1 == OSdelayCnts(&DelayCnts, 1))
 		{
 			DelayCnts = 0;
 
@@ -365,17 +365,29 @@ void OnlineCubicFitCalc(double InputSixForce[6],double CurExgMat[4][4] ,double I
 		
 		/*!< 点位执行（放主函数执行）*/
 		TargetPos = PlanPosTbl[PlanPosActIndex];
+		/*!< 第一个点位取消延迟*/
+		if(0==PlanPosActIndex)
+		{
+			printf("点位%d 执行完毕\n",PlanPosActIndex);
+			MovConfmCnts = 0;
+			OnlineFitStateFlg =OnlineFitDateCollectionState;
+		}
+		else
+		{
+
+		}
 
 		/*!< 对比当前位姿*/
 		CurrentPos.XYZ.x = InputPos[0];	CurrentPos.XYZ.y = InputPos[1];	CurrentPos.XYZ.z= InputPos[2];
 		CurrentPos.theta.roll= InputPos[3]*180.f/M_PI;	CurrentPos.theta.pitch= InputPos[4]*180.f/M_PI;CurrentPos.theta.yaw= InputPos[5]*180.f/M_PI;
 		/*!< 判断是否执行到位（对比下发角度和当前角度是否在范围内），
 		* 如果执行到位，进入数据采集状态，反之则继续保持在点位执行状态*/
+	
 		if (1 == JudgeActDone(TargetPos, CurrentPos))
 		{
 			/*!< 连续30次认定执行完毕，则下周期进入数据采集中*/
 			MovConfmCnts++;
-			if (MovConfmCnts >= 50)
+			if (MovConfmCnts >= 20)
 			{
 				printf("点位%d 执行完毕\n",PlanPosActIndex);
 				MovConfmCnts = 0;
@@ -395,7 +407,7 @@ void OnlineCubicFitCalc(double InputSixForce[6],double CurExgMat[4][4] ,double I
 		break;
 	case OnlineFitDateCollectionState:
 		//延时
-		if (1 == OSdelayCnts(&DelayCnts, 3))
+		if (1 == OSdelayCnts(&DelayCnts, 2))
 		{
 			DelayCnts = 0;
 
